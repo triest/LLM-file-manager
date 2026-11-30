@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import file_data
 
 
 class TextAndSearchTests(unittest.TestCase):
@@ -245,6 +246,7 @@ class TkWorkflowTests(unittest.TestCase):
         fake_chat = FakeLocalChat()
         try:
             with patch.object(app, "app_data", return_value=data), \
+                 patch.object(file_data, "app_data", return_value=data), \
                  patch.object(app, "discover_model_files", return_value={}), \
                  patch.object(app.App, "_ensure_runtime", lambda _self: None), \
                  patch.object(app, "local_chat", side_effect=fake_chat), \
