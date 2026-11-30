@@ -36,10 +36,21 @@ try:
 except ImportError:
     winsound = None
 
+from file_data import (
+    MAX_TEXT, SUPPORTED, W_NS, Index as _FileIndex, app_data, app_logger, clean_html, docx_paragraphs,
+    excel_workbook_text, extract_text, is_plain_text_file, load_excel_workbook_for_edit,
+    log_event, read_config, read_editable_text, search_fold, search_word_stem,
+    validate_excel_operations, write_config, write_docx_edits, write_excel_operations, xml_text,
+)
+
+class Index(_FileIndex):
+    """Application index bound to the configured local data directory."""
+
+    def __init__(self):
+        super().__init__(app_data() / "files.sqlite3")
+
 APP_NAME = "Локальный файловый менеджер"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
-SUPPORTED = {".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".py", ".js", ".ts", ".css", ".log", ".ini", ".yaml", ".yml", ".toml", ".rtf", ".docx", ".xlsx", ".xlsm", ".xls", ".xlsb", ".pptx", ".odt", ".ods", ".odp", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".sql", ".sh", ".ps1", ".bat", ".cs", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".jsx", ".tsx", ".vue", ".svelte", ".php", ".rb", ".swift", ".kt", ".properties", ".env"}
-MAX_TEXT = 500_000
 MAX_REQUEST_CHARS = 90_000
 CUDA_CONTEXT_TOKENS = 65_536
 CUDA_ORIGINAL_CONTEXT_TOKENS = 32_768
@@ -54,14 +65,6 @@ _LOADED_MODEL = {"path": None, "runtime": None, "gpu": False}
 _APP_LOGGER = None
 EDITABLE_TEXT = {".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".py", ".js", ".ts", ".css", ".log", ".ini", ".yaml", ".yml", ".toml", ".sql", ".sh", ".ps1", ".bat", ".cs", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".jsx", ".tsx", ".vue", ".svelte", ".php", ".rb", ".swift", ".kt", ".properties", ".env"}
 LANGUAGE_NAMES = {".py": "Python", ".php": "PHP", ".js": "JavaScript", ".jsx": "JavaScript JSX", ".ts": "TypeScript", ".tsx": "TypeScript JSX", ".vue": "Vue", ".svelte": "Svelte", ".html": "HTML", ".htm": "HTML", ".css": "CSS", ".scss": "SCSS", ".sql": "SQL", ".java": "Java", ".cs": "C#", ".go": "Go", ".rs": "Rust", ".c": "C", ".h": "C header", ".cpp": "C++", ".hpp": "C++ header", ".rb": "Ruby", ".swift": "Swift", ".kt": "Kotlin", ".sh": "Shell", ".ps1": "PowerShell", ".json": "JSON", ".xml": "XML", ".yaml": "YAML", ".yml": "YAML", ".toml": "TOML"}
-W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-
-
-def app_data() -> Path:
-    root = Path(os.environ.get("APPDATA", Path.home())) / "LocalFileManager"
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
 
 def stop_local_inference():
     """Stop active CUDA work and prevent queued requests from starting during shutdown."""
@@ -79,275 +82,12 @@ def stop_local_inference():
                 try: process.wait(timeout=3)
                 except subprocess.TimeoutExpired: log_event("CUDA_PROCESS_STOP_TIMEOUT")
 
-
-def app_logger():
-    global _APP_LOGGER
-    if _APP_LOGGER is None:
-        logger = logging.getLogger("local_file_manager")
-        logger.setLevel(logging.INFO)
-        logger.propagate = False
-        if not logger.handlers:
-            handler = RotatingFileHandler(app_data() / "app.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-            logger.addHandler(handler)
-        _APP_LOGGER = logger
-    return _APP_LOGGER
-
-
-def log_event(message: str, *, exc_info=False):
-    try: app_logger().info(message, exc_info=exc_info)
-    except OSError: pass
-
-
-def read_config() -> dict:
-    p = app_data() / "config.json"
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"folders": [], "model": "qwen2.5:7b", "model_dir": str(Path("J:/OllamaModels"))}
-
-
-def write_config(config: dict) -> None:
-    (app_data() / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def clean_html(source: str) -> str:
-    class TextOnly(HTMLParser):
-        def __init__(self):
-            super().__init__(); self.parts = []
-        def handle_data(self, data): self.parts.append(data)
-    parser = TextOnly()
-    parser.feed(source)
-    return " ".join(parser.parts)
-
-
-def xml_text(data: bytes) -> str:
-    try:
-        root = ET.fromstring(data)
-        return " ".join(t.strip() for t in root.itertext() if t and t.strip())
-    except ET.ParseError:
-        return ""
-
-
-def load_excel_workbook_for_edit(path: Path):
-    """Load a spreadsheet into an editable workbook; legacy formats become XLSX data copies."""
-    from openpyxl import Workbook, load_workbook
-    ext = path.suffix.lower()
-    if ext in {".xlsx", ".xlsm"}:
-        return load_workbook(path, data_only=False, keep_vba=ext == ".xlsm")
-    output = Workbook()
-    if ext == ".xls":
-        import xlrd
-        source = xlrd.open_workbook(str(path), on_demand=True)
-        sheets = source.sheets()
-        if not sheets: return output
-        output.active.title = sheets[0].name[:31] or "Sheet1"
-        targets = [output.active]
-        for sheet in sheets[1:]: targets.append(output.create_sheet(sheet.name[:31] or "Sheet"))
-        for sheet, target in zip(sheets, targets):
-            for row in range(sheet.nrows):
-                for col in range(sheet.ncols):
-                    cell = sheet.cell(row, col)
-                    if cell.ctype != xlrd.XL_CELL_EMPTY:
-                        target.cell(row + 1, col + 1).value = cell.value
-        source.release_resources()
-        return output
-    if ext == ".xlsb":
-        import pyxlsb
-        from openpyxl.utils import get_column_letter
-        with pyxlsb.open_workbook(str(path)) as source:
-            for index, name in enumerate(source.sheets):
-                target = output.active if index == 0 else output.create_sheet()
-                target.title = (name[:31] or f"Sheet{index + 1}")
-                with source.get_sheet(name) as sheet:
-                    for row in sheet.rows():
-                        for cell in row:
-                            if cell.v is not None:
-                                target.cell(cell.r + 1, cell.c + 1).value = cell.v
-        return output
-    raise ValueError(f"Формат {ext} нельзя редактировать как таблицу")
-
-
-def excel_workbook_text(path: Path, max_chars=MAX_TEXT) -> str:
-    """Create a bounded, cell-addressed local context for spreadsheet chat/editing."""
-    from openpyxl.utils import get_column_letter
-    ext = path.suffix.lower(); chunks = []; used = 0; nonempty = 0
-    if ext in {".xlsx", ".xlsm"}:
-        from openpyxl import load_workbook
-        workbook = load_workbook(path, read_only=True, data_only=False, keep_vba=ext == ".xlsm")
-        try:
-            for sheet in workbook.worksheets:
-                chunks.append(f"\n## Лист: {sheet.title}")
-                max_row, max_col = min(sheet.max_row or 0, 10000), min(sheet.max_column or 0, 100)
-                for row in sheet.iter_rows(max_row=max_row, max_col=max_col):
-                    for cell in row:
-                        if cell.value is None: continue
-                        line = f"{cell.coordinate}: {cell.value}"
-                        if used + len(line) > max_chars or nonempty >= 10000: return "\n".join(chunks) + "\n[контекст таблицы ограничен]"
-                        chunks.append(line); used += len(line); nonempty += 1
-        finally: workbook.close()
-    elif ext == ".xls":
-        import xlrd
-        source = xlrd.open_workbook(str(path), on_demand=True)
-        try:
-            for sheet in source.sheets():
-                chunks.append(f"\n## Лист: {sheet.name}")
-                for row in range(min(sheet.nrows, 10000)):
-                    for col in range(min(sheet.ncols, 100)):
-                        value = sheet.cell_value(row, col)
-                        if value in (None, ""): continue
-                        line = f"{get_column_letter(col + 1)}{row + 1}: {value}"
-                        if used + len(line) > max_chars or nonempty >= 10000: return "\n".join(chunks) + "\n[контекст таблицы ограничен]"
-                        chunks.append(line); used += len(line); nonempty += 1
-        finally: source.release_resources()
-    elif ext == ".xlsb":
-        import pyxlsb
-        with pyxlsb.open_workbook(str(path)) as source:
-            for name in source.sheets:
-                chunks.append(f"\n## Лист: {name}")
-                with source.get_sheet(name) as sheet:
-                    for row in sheet.rows():
-                        for cell in row:
-                            if cell.v is None: continue
-                            line = f"{get_column_letter(cell.c + 1)}{cell.r + 1}: {cell.v}"
-                            if used + len(line) > max_chars or nonempty >= 10000: return "\n".join(chunks) + "\n[контекст таблицы ограничен]"
-                            chunks.append(line); used += len(line); nonempty += 1
-    return "\n".join(chunks)[:max_chars]
-
-
-def validate_excel_operations(path: Path, plan: dict):
-    from openpyxl.utils.cell import coordinate_to_tuple
-    operations = plan.get("operations") if isinstance(plan, dict) else None
-    if operations is None and isinstance(plan, dict) and isinstance(plan.get("cells"), dict):
-        operations = []
-        for address, entry in plan["cells"].items():
-            if not isinstance(address, str) or "!" not in address: raise ValueError("Ячейка в плане должна иметь адрес Лист!A1")
-            sheet, cell = address.rsplit("!", 1)
-            value = entry.get("value") if isinstance(entry, dict) and set(entry) == {"value"} else entry
-            operations.append({"sheet": sheet, "cell": cell, "value": value})
-    if not isinstance(operations, list) or not operations or len(operations) > 2000:
-        raise ValueError("Нужен список из 1–2000 точечных изменений ячеек")
-    workbook = load_excel_workbook_for_edit(path)
-    validated = []; seen = set()
-    try:
-        for operation in operations:
-            if not isinstance(operation, dict) or set(operation) != {"sheet", "cell", "value"}:
-                raise ValueError("Каждое изменение должно содержать только лист, ячейку и новое значение")
-            sheet_name, coordinate, value = operation["sheet"], operation["cell"], operation["value"]
-            if not isinstance(sheet_name, str) or sheet_name not in workbook.sheetnames:
-                raise ValueError(f"Неизвестный лист: {sheet_name!r}")
-            if not isinstance(coordinate, str): raise ValueError("Неверный адрес ячейки")
-            row, col = coordinate_to_tuple(coordinate.upper())
-            if row > 1_048_576 or col > 16_384: raise ValueError("Адрес ячейки выходит за границы Excel")
-            key = (sheet_name, coordinate.upper())
-            if key in seen: raise ValueError(f"Повторная правка ячейки {sheet_name}!{coordinate}")
-            seen.add(key)
-            if isinstance(value, (dict, list)) or value is None or not isinstance(value, (str, int, float, bool)):
-                raise ValueError("Ячейка должна получить текст, число или логическое значение")
-            if isinstance(value, str) and len(value) > 10000: raise ValueError("Значение ячейки превышает 10 000 символов")
-            if isinstance(value, float) and (value != value or abs(value) == float("inf")): raise ValueError("Недопустимое число")
-            old = workbook[sheet_name][coordinate.upper()].value
-            if workbook[sheet_name][coordinate.upper()].__class__.__name__ == "MergedCell":
-                raise ValueError(f"Ячейка {sheet_name}!{coordinate} входит в объединённый диапазон и недоступна для изменения")
-            validated.append({"sheet": sheet_name, "cell": coordinate.upper(), "value": value, "old": old})
-    finally: workbook.close()
-    return validated
-
-
-def write_excel_operations(source: Path, target: Path, operations: list[dict]):
-    workbook = load_excel_workbook_for_edit(source)
-    try:
-        for operation in operations:
-            if operation["sheet"] not in workbook.sheetnames: raise ValueError("Лист изменился после проверки")
-            cell = workbook[operation["sheet"]][operation["cell"]]
-            if cell.value != operation.get("old"):
-                raise ValueError(f"Ячейка {operation['sheet']}!{operation['cell']} изменилась после предпросмотра; создайте правку заново")
-            cell.value = operation["value"]
-        workbook.save(target)
-    finally: workbook.close()
-
-
-def docx_paragraphs(path: Path):
-    """Return stable paragraph ids and text from a Word document's text parts."""
-    records = []
-    with zipfile.ZipFile(path) as archive:
-        names = sorted(n for n in archive.namelist() if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", n))
-        for name in names:
-            root = ET.fromstring(archive.read(name))
-            for index, paragraph in enumerate(root.iter(f"{{{W_NS}}}p")):
-                text = "".join(node.text or "" for node in paragraph.iter(f"{{{W_NS}}}t"))
-                if text.strip(): records.append({"id": len(records) + 1, "part": name, "index": index, "text": text})
-    return records
-
-
-def write_docx_edits(source: Path, target: Path, changes: list[dict]):
-    """Rewrite selected paragraph text while retaining the rest of the DOCX package."""
-    by_part = {}
-    for change in changes: by_part.setdefault(change["part"], {})[change["index"]] = change.get("new_text", change["text"])
-    with zipfile.ZipFile(source, "r") as original, zipfile.ZipFile(target, "w") as output:
-        for info in original.infolist():
-            data = original.read(info.filename)
-            replacements = by_part.get(info.filename)
-            if replacements:
-                root = ET.fromstring(data); paragraphs = list(root.iter(f"{{{W_NS}}}p"))
-                for index, new_text in replacements.items():
-                    paragraph = paragraphs[index]
-                    nodes = list(paragraph.iter(f"{{{W_NS}}}t"))
-                    if nodes:
-                        nodes[0].text = new_text
-                        if new_text[:1].isspace() or new_text[-1:].isspace(): nodes[0].set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                        for node in nodes[1:]: node.text = ""
-                    else:
-                        run = ET.SubElement(paragraph, f"{{{W_NS}}}r")
-                        text_node = ET.SubElement(run, f"{{{W_NS}}}t"); text_node.text = new_text
-                for prefix, quote, uri in re.findall(rb'xmlns(?::([A-Za-z_][\w.-]*))?=(["\'])(.*?)\2', original.read(info.filename)):
-                    try: ET.register_namespace(prefix.decode("ascii") if prefix else "", uri.decode("utf-8"))
-                    except ValueError: pass
-                serialized = ET.tostring(root, encoding="utf-8", xml_declaration=True)
-                # Keep namespace declarations referenced only by mc:Ignorable values.
-                old_open = re.search(rb"<[A-Za-z_][^>]*>", original.read(info.filename))
-                new_open = re.search(rb"<[A-Za-z_][^>]*>", serialized)
-                if old_open and new_open:
-                    declarations = re.findall(rb'xmlns(?::[A-Za-z_][\w.-]*)?=["\'][^"\']+["\']', old_open.group(0))
-                    missing = [d for d in declarations if d not in new_open.group(0)]
-                    if missing:
-                        insert_at = new_open.end() - (2 if new_open.group(0).endswith(b"/>") else 1)
-                        serialized = serialized[:insert_at] + b" " + b" ".join(missing) + serialized[insert_at:]
-                data = serialized
-            output.writestr(info, data)
-
-
-def read_editable_text(path: Path):
-    raw = path.read_bytes()
-    if raw.startswith(b"\xef\xbb\xbf"): encoding = "utf-8-sig"
-    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")): encoding = "utf-16"
-    else:
-        try: raw.decode("utf-8"); encoding = "utf-8"
-        except UnicodeDecodeError: encoding = "cp1251"
-    return raw.decode(encoding), encoding
-
-
-def is_plain_text_file(path: Path):
-    """Format-independent fallback for user supplied text and source files."""
-    try:
-        with path.open("rb") as stream: sample = stream.read(8192)
-        if not sample: return True
-        if sample.startswith((b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf")): return True
-        if b"\0" in sample: return False
-        try: decoded = sample.decode("utf-8")
-        except UnicodeDecodeError: decoded = sample.decode("cp1251")
-        visible = sum(char.isprintable() or char in "\r\n\t" for char in decoded)
-        return visible / max(1, len(decoded)) >= 0.9
-    except OSError: return False
-
-
 def extract_json_object(response: str):
     cleaned = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
     start = cleaned.find("{")
     if start < 0: raise ValueError("В ответе нет JSON")
     result, _end = json.JSONDecoder().raw_decode(cleaned[start:])
     return result
-
 
 def extract_file_search_query(prompt: str):
     """Recognize a natural-language request to find a local file and retain identifying terms."""
@@ -376,116 +116,6 @@ def extract_file_search_query(prompt: str):
         terms.extend(token for token in literals if token.casefold() not in terms)
     return terms or []
 
-
-def extract_text(path: Path) -> str:
-    ext = path.suffix.lower()
-    try:
-        if ext in IMAGE_EXTS: return ""
-        if ext in {".xlsx", ".xlsm", ".xls", ".xlsb"}: return excel_workbook_text(path)
-        if ext in {".docx", ".pptx", ".odt", ".ods", ".odp"}:
-            chunks = []
-            with zipfile.ZipFile(path) as archive:
-                names = archive.namelist()
-                if ext == ".docx": names = [n for n in names if re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", n)]
-                elif ext == ".pptx": names = [n for n in names if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)]
-                else: names = [n for n in names if re.fullmatch(r"content\.xml", n)]
-                for name in names[:300]:
-                    chunks.append(xml_text(archive.read(name)))
-            return "\n".join(chunks)[:MAX_TEXT]
-        if ext == ".pdf":
-            try:
-                from pypdf import PdfReader  # optional, installed by requirements.txt
-                return "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages[:100])[:MAX_TEXT]
-            except ImportError:
-                return "[Для извлечения текста из PDF установите компонент pypdf из папки приложения.]"
-        raw = path.read_text(encoding="utf-8", errors="replace")
-        if ext in {".html", ".htm"}: raw = clean_html(raw)
-        elif ext == ".rtf": raw = re.sub(r"\\[a-z]+-?\d* ?|[{}]", " ", raw)
-        return raw[:MAX_TEXT]
-    except ImportError:
-        return "[Для работы с Excel установите компоненты командой: python -m pip install -r requirements.txt]"
-    except (OSError, ValueError, zipfile.BadZipFile, KeyError, RuntimeError):
-        return ""
-
-
-class Index:
-    def __init__(self):
-        self.db = sqlite3.connect(app_data() / "files.sqlite3", check_same_thread=False)
-        self.db.create_function("CASEFOLD", 1, search_fold)
-        self.lock = threading.Lock()
-        with self.db:
-            self.db.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, name TEXT, ext TEXT, size INTEGER, mtime REAL, body TEXT)")
-
-    def scan(self, folders: list[str], progress):
-        found = 0
-        for folder in folders:
-            base = Path(folder)
-            if not base.is_dir(): continue
-            for root, dirs, files in os.walk(base):
-                dirs[:] = [d for d in dirs if d not in {"$RECYCLE.BIN", "System Volume Information", ".git", "node_modules", "__pycache__"}]
-                for filename in files:
-                    path = Path(root) / filename
-                    try:
-                        st = path.stat()
-                        if st.st_size > 100_000_000: continue
-                        p = str(path.resolve())
-                        with self.lock:
-                            row = self.db.execute("SELECT size,mtime FROM files WHERE path=?", (p,)).fetchone()
-                        if row == (st.st_size, st.st_mtime): continue
-                        body = extract_text(path) if path.suffix.lower() in SUPPORTED else ""
-                        with self.lock, self.db:
-                            self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (p, path.name, path.suffix.lower(), st.st_size, st.st_mtime, body))
-                        found += 1
-                        if found % 30 == 0: progress(f"Проиндексировано: {found} новых или изменённых файлов")
-                    except (OSError, PermissionError): continue
-        progress(f"Индексация завершена. Обновлено файлов: {found}")
-
-    def search(self, query: str, limit=300):
-        with self.lock:
-            if not query.strip():
-                rows = self.db.execute("SELECT path,name,ext,size,mtime,body FROM files ORDER BY mtime DESC LIMIT ?", (limit,)).fetchall()
-            else:
-                words = [w.strip() for w in query.split() if len(w.strip()) > 1][:8]
-                clauses = " AND ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(words))
-                args = [v for word in words for v in (f"%{search_fold(word)}%", f"%{search_fold(word)}%", f"%{search_fold(word)}%")]
-                rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE {clauses} ORDER BY mtime DESC LIMIT ?", (*args, limit)).fetchall() if words else []
-        return rows
-
-    def find_relevant(self, terms: list[str], limit=10):
-        if not terms: return []
-        terms = list(dict.fromkeys(search_word_stem(term) for term in terms))[:12]
-        clauses = " OR ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(terms))
-        args = [value for term in terms for value in (f"%{term}%", f"%{term}%", f"%{term}%")]
-        with self.lock:
-            rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE {clauses} LIMIT 2000", args).fetchall()
-        ranked = []
-        for row in rows:
-            path, name, ext, size, mtime, body = row
-            filename = search_fold(name); full_path = search_fold(path); content = search_fold(body)
-            score = sum((5 if term in filename else 0) + (2 if term in full_path else 0) + (1 if term in content else 0) for term in terms)
-            if score: ranked.append((score, mtime, row))
-        ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [item[2] for item in ranked[:limit]]
-
-    def counts(self):
-        with self.lock:
-            return self.db.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files").fetchone()
-
-    def refresh_path(self, path: Path):
-        st = path.stat(); p = str(path.resolve())
-        body = extract_text(path) if path.suffix.lower() in SUPPORTED else ""
-        with self.lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (p, path.name, path.suffix.lower(), st.st_size, st.st_mtime, body))
-
-    def relocate(self, old: Path, new: Path):
-        st = new.stat(); p = str(new.resolve())
-        body = extract_text(new) if new.suffix.lower() in SUPPORTED else ""
-        with self.lock, self.db:
-            cursor = self.db.execute("UPDATE files SET path=?,name=?,ext=?,size=?,mtime=?,body=? WHERE path=?", (p, new.name, new.suffix.lower(), st.st_size, st.st_mtime, body, str(old.resolve())))
-            if cursor.rowcount == 0:
-                self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (p, new.name, new.suffix.lower(), st.st_size, st.st_mtime, body))
-
-
 def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
     """Read GGUF model paths from model manifests or a plain folder of GGUF files."""
     root = Path(models_dir).expanduser()
@@ -513,7 +143,6 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
             if model_path.is_file(): found.setdefault(model_path.stem, model_path.resolve())
     return dict(sorted(found.items(), key=lambda item: item[0].casefold()))
 
-
 def resolve_model_path(models_dir: str | Path, model: str) -> Path:
     root = Path(models_dir).expanduser()
     direct = Path(model).expanduser()
@@ -527,7 +156,6 @@ def resolve_model_path(models_dir: str | Path, model: str) -> Path:
             if candidate.is_file() and candidate.suffix.lower() == ".gguf" and candidate.stem == model: return candidate.resolve()
     except (OSError, ValueError, TypeError, AttributeError): pass
     raise FileNotFoundError(f"Модель «{model}» не найдена в папке:\n{root}\nВыберите папку с файлами GGUF или хранилище моделей с каталогами manifests/blobs.")
-
 
 def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout=180):
     executable = runtime_chat_executable()
@@ -628,7 +256,6 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         log_event(f"LLM_REQUEST_OK model={model!r} device={cuda_device} elapsed_seconds={time.monotonic()-started:.1f}")
         return output
 
-
 def compact_chat_messages(messages: list[dict], max_chars=MAX_REQUEST_CHARS):
     """Trim old turns to fit the local context window; never silently truncate current content."""
     copied = [dict(message) for message in messages]
@@ -667,7 +294,6 @@ def compact_chat_messages(messages: list[dict], max_chars=MAX_REQUEST_CHARS):
     sent_chars = len(str(system.get("content", ""))) + sum(len(str(item.get("content", ""))) for item in kept)
     return compacted, original_chars, sent_chars
 
-
 def split_model_reasoning(answer: str) -> tuple[str, str]:
     """Separate common reasoning-channel markers from the user-facing answer."""
     text = str(answer or "").replace("[end of text]", "").strip()
@@ -690,14 +316,12 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)
 
-
 def _is_model_runtime_artifact(message: dict) -> bool:
     """Do not feed prior runtime errors or llama.cpp banners back as conversation turns."""
     if message.get("role") != "assistant": return False
     content = str(message.get("content", "")).lstrip()
     return (content.startswith("Loading model...") or content.startswith("Ошибка локальной модели:") or
             bool(re.match(r"^(?:Ошибка локальной модели:\s*)?Error:\s*request\s*\(\d+\s+tokens\)", content, re.IGNORECASE)))
-
 
 def install_inference_runtime() -> tuple[bool, str]:
     """Download the official llama.cpp CUDA runtime. The app invokes its CLI without a server."""
@@ -737,16 +361,13 @@ def install_inference_runtime() -> tuple[bool, str]:
     except (OSError, zipfile.BadZipFile, ValueError, urllib.error.URLError) as error:
         return False, f"{error}. Подробности: {log_path}"
 
-
 def runtime_executable() -> Path | None:
     executable = CUDA_RUNTIME_DIR / "llama-cli.exe"
     return executable if executable.is_file() else None
 
-
 def runtime_chat_executable() -> Path | None:
     executable = CUDA_RUNTIME_DIR / "llama-completion.exe"
     return executable if executable.is_file() else None
-
 
 def runtime_environment() -> dict[str, str]:
     env = os.environ.copy()
@@ -757,26 +378,11 @@ def runtime_environment() -> dict[str, str]:
     env["PATH"] = os.pathsep.join(directories + [env.get("PATH", "")])
     return env
 
-
 def human_size(size):
     value = float(size)
     for unit in ("Б", "КБ", "МБ", "ГБ"):
         if value < 1024 or unit == "ГБ": return f"{value:.1f} {unit}"
         value /= 1024
-
-
-def search_fold(value):
-    return str(value or "").casefold().replace("ё", "е")
-
-
-def search_word_stem(value):
-    """Apply a small suffix stemmer so Russian case endings still match file content."""
-    word = search_fold(value)
-    for suffix in ("иями", "ями", "ами", "ого", "его", "ыми", "ими", "ому", "ему", "иях", "ах", "ях", "ов", "ев", "ей", "ам", "ям", "ом", "ем", "ой", "ый", "ий", "ые", "ие", "ая", "яя", "ое", "ее", "ую", "юю", "а", "я", "ы", "и", "у", "ю", "е", "о"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 4:
-            return word[:-len(suffix)]
-    return word
-
 
 def rounded_points(width, height, radius):
     points = []
@@ -786,15 +392,13 @@ def rounded_points(width, height, radius):
             points.extend((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
     return points
 
-
 def widget_background(master):
     try: return master.cget("background")
     except tk.TclError:
         try:
             name=master.cget("style") or master.winfo_class()
-            return ttk.Style(master).lookup(name,"background") or "#f7f7f8"
-        except tk.TclError: return "#f7f7f8"
-
+            return ttk.Style(master).lookup(name,"background") or "#f4f6f5"
+        except tk.TclError: return "#f4f6f5"
 
 class RoundedEntry(tk.Canvas):
     """Rounded border and inset ttk field, with the familiar Entry API."""
@@ -820,7 +424,6 @@ class RoundedEntry(tk.Canvas):
     def insert(self, index, value): return self.entry.insert(index, value)
     def delete(self, first, last=None): return self.entry.delete(first, last)
 
-
 class RoundedButton(tk.Canvas):
     """Small, consistent rounded Tk button for a ChatGPT-like desktop surface."""
     def __init__(self, master, text, command=None, style="TButton", state="normal", **kwargs):
@@ -841,9 +444,9 @@ class RoundedButton(tk.Canvas):
     def _colors(self):
         if self.button_state == "disabled": return "#e9ecef", "#9ca3af", "#e9ecef"
         if self.variant == "Accent.TButton":
-            return ("#0e8f70", "#ffffff", "#0e8f70") if getattr(self, "hovered", False) else ("#10a37f", "#ffffff", "#10a37f")
+            return ("#0e8f70", "#ffffff", "#0e8f70") if getattr(self, "hovered", False) else ("#0f8b6d", "#ffffff", "#0f8b6d")
         fill = "#eef0f2" if getattr(self, "hovered", False) else "#ffffff"
-        return fill, "#202123", "#10a37f" if getattr(self,"focused",False) else "#d9dce1"
+        return fill, "#202123", "#0f8b6d" if getattr(self,"focused",False) else "#d9dce1"
 
     def _draw(self):
         if not self.winfo_exists(): return
@@ -867,7 +470,6 @@ class RoundedButton(tk.Canvas):
         self._draw()
 
     config = configure
-
 
 class App(tk.Tk):
     def __init__(self):
@@ -904,22 +506,24 @@ class App(tk.Tk):
         style = ttk.Style(self)
         try: style.theme_use("clam")
         except tk.TclError: pass
-        bg, panel, text, muted, accent = "#f7f7f8", "#ffffff", "#202123", "#6b7280", "#10a37f"
+        bg, panel, text, muted, accent = "#f4f6f5", "#ffffff", "#202123", "#68736f", "#0f8b6d"
         self.configure(background=bg)
         style.configure(".", font=("Segoe UI", 10), background=bg, foreground=text)
         style.configure("TFrame", background=bg)
         style.configure("Surface.TFrame", background=panel)
-        style.configure("Sidebar.TFrame", background="#f0f2f5")
+        style.configure("Sidebar.TFrame", background="#edf1ef")
         style.configure("Topbar.TFrame", background="#ffffff")
         style.configure("TLabel", background=bg, foreground=text)
         style.configure("Muted.TLabel", background=bg, foreground=muted)
-        style.configure("Title.TLabel", background=bg, foreground="#171717", font=("Segoe UI Semibold", 13))
-        style.configure("Sidebar.TLabel", background="#f0f2f5", foreground="#202123")
+        style.configure("Title.TLabel", background=bg, foreground="#171717", font=("Segoe UI Semibold", 14))
+        style.configure("Section.TLabel", background=panel, foreground="#24342e", font=("Segoe UI Semibold", 11))
+        style.configure("Caption.TLabel", background=panel, foreground=muted, font=("Segoe UI", 9))
+        style.configure("Sidebar.TLabel", background="#edf1ef", foreground="#35413d")
         style.configure("TopbarTitle.TLabel", background="#ffffff", foreground="#202123", font=("Segoe UI Semibold", 11))
         style.configure("TButton", padding=(13, 9), background="#ffffff", foreground=text, borderwidth=1, bordercolor="#d9dce1", focusthickness=0)
         style.map("TButton", background=[("active", "#eef0f2"), ("pressed", "#e4e7eb"), ("disabled", "#f1f2f4")], foreground=[("disabled", "#9ca3af")])
         style.configure("Topbar.TButton", padding=(10, 8), background="#ffffff", foreground="#374151", borderwidth=1, bordercolor="#e1e4e8")
-        style.map("Topbar.TButton", background=[("active", "#f0f2f5"), ("pressed", "#e8eaed")])
+        style.map("Topbar.TButton", background=[("active", "#edf1ef"), ("pressed", "#e8eaed")])
         style.configure("Accent.TButton", padding=(15, 10), background=accent, foreground="#ffffff", font=("Segoe UI Semibold", 10), borderwidth=0)
         style.map("Accent.TButton", background=[("active", "#0e8f70"), ("pressed", "#0b795e"), ("disabled", "#a4cfc2")])
         style.configure("TEntry", padding=(10, 9), fieldbackground="#ffffff", foreground=text, insertcolor=text, bordercolor="#d1d5db", lightcolor="#d1d5db", darkcolor="#d1d5db")
@@ -927,12 +531,12 @@ class App(tk.Tk):
         style.configure("Rounded.TEntry", padding=(8, 6), fieldbackground="#ffffff", foreground=text, insertcolor=text, borderwidth=0, relief="flat")
         style.configure("TCombobox", padding=(9, 7), fieldbackground="#ffffff", foreground=text, background="#f3f4f6", arrowcolor="#6b7280", bordercolor="#d1d5db")
         style.map("TCombobox", fieldbackground=[("readonly", "#ffffff"), ("focus", "#ffffff")], foreground=[("readonly", text)], selectbackground=[("readonly", "#ffffff")], selectforeground=[("readonly", text)])
-        style.configure("TNotebook", background=bg, borderwidth=0, tabmargins=(4, 5, 4, 0))
-        style.configure("TNotebook.Tab", padding=(20, 12), background="#eef0f2", foreground="#6b7280", borderwidth=0)
-        style.map("TNotebook.Tab", background=[("selected", "#ffffff"), ("active", "#e7eaee")], foreground=[("selected", "#202123"), ("active", "#202123")])
-        style.configure("Treeview", rowheight=31, background="#ffffff", fieldbackground="#ffffff", foreground="#202123", borderwidth=0, font=("Segoe UI", 10))
-        style.map("Treeview", background=[("selected", "#dff3ed")], foreground=[("selected", "#145c49")])
-        style.configure("Treeview.Heading", padding=(10, 9), background="#f0f2f5", foreground="#4b5563", font=("Segoe UI Semibold", 9), borderwidth=0)
+        style.configure("TNotebook", background=bg, borderwidth=0, tabmargins=(4, 6, 4, 0))
+        style.configure("TNotebook.Tab", padding=(20, 13), background="#e9eeeb", foreground="#65716c", borderwidth=0)
+        style.map("TNotebook.Tab", background=[("selected", panel), ("active", "#e1e9e5")], foreground=[("selected", "#176b54"), ("active", "#263b32")])
+        style.configure("Treeview", rowheight=34, background=panel, fieldbackground=panel, foreground="#202123", borderwidth=0, font=("Segoe UI", 10))
+        style.map("Treeview", background=[("selected", "#d9eee6")], foreground=[("selected", "#145c49")])
+        style.configure("Treeview.Heading", padding=(10, 10), background="#edf1ef", foreground="#46534d", font=("Segoe UI Semibold", 9), borderwidth=0)
         style.configure("Status.TLabel", background="#ffffff", foreground="#6b7280", padding=(12, 7), font=("Segoe UI", 9))
         style.configure("TSeparator", background="#e5e7eb")
 
@@ -967,7 +571,7 @@ class App(tk.Tk):
         RoundedButton(actions, text="Переименовать", command=self.rename_selected).pack(side="left", padx=5)
         RoundedButton(actions, text="Переместить…", command=self.move_selected).pack(side="left", padx=5)
         right = ttk.Frame(body, padding=8); right.columnconfigure(0, weight=1); right.rowconfigure(1, weight=1); body.add(right, weight=2)
-        ttk.Label(right, text="Содержимое документа").grid(row=0, column=0, sticky="w")
+        ttk.Label(right, text="Содержимое документа", style="Section.TLabel").grid(row=0, column=0, sticky="w")
         self.preview = tk.Text(right, wrap="word", font=("Segoe UI", 10), state="disabled", background="#ffffff", foreground="#374151", insertbackground="#202123", borderwidth=0, padx=12, pady=10); self.preview.grid(row=1, column=0, sticky="nsew", pady=6)
         ttk.Label(right, text="Встроенная локальная модель").grid(row=2, column=0, sticky="w", pady=(6,2))
         model_folder = ttk.Frame(right); model_folder.grid(row=3, column=0, sticky="ew"); model_folder.columnconfigure(0, weight=1)
@@ -994,7 +598,7 @@ class App(tk.Tk):
     def _build_files_chat_ui(self, panel):
         panel.columnconfigure(0, weight=1); panel.rowconfigure(4, weight=1)
         top = ttk.Frame(panel); top.grid(row=0, column=0, sticky="ew"); top.columnconfigure(1, weight=1)
-        ttk.Label(top, text="Локальный чат", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(top, text="Локальный чат", style="Section.TLabel").grid(row=0, column=0, sticky="w")
         self.files_chat_model_box = ttk.Combobox(top, textvariable=self.model, values=tuple(self.model_catalog), state="readonly", width=18)
         self.files_chat_model_box.grid(row=0, column=1, sticky="e", padx=4); self.files_chat_model_box.bind("<<ComboboxSelected>>", self._model_changed)
         RoundedButton(top, text="Обновить модели", command=self.check_models).grid(row=0, column=2, padx=2)
@@ -1025,7 +629,7 @@ class App(tk.Tk):
         RoundedButton(attach_row, text="Выбранный файл", command=self.attach_selected_result).pack(side="left", padx=(0, 4))
         RoundedButton(attach_row, text="＋ Другие файлы…", command=self.attach_chat_file).pack(side="left", padx=4)
         RoundedButton(attach_row, text="Очистить", command=self.clear_chat_files).pack(side="left", padx=4)
-        self.files_chat_input = tk.Text(panel, height=4, wrap="word", font=("Segoe UI", 10), padx=10, pady=8, background="#ffffff", foreground="#202123", insertbackground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#d1d5db", highlightcolor="#10a37f")
+        self.files_chat_input = tk.Text(panel, height=4, wrap="word", font=("Segoe UI", 10), padx=10, pady=8, background="#ffffff", foreground="#202123", insertbackground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#d1d5db", highlightcolor="#0f8b6d")
         self.files_chat_input.grid(row=7, column=0, sticky="ew", pady=6); self.files_chat_input.bind("<Return>", self._chat_enter)
         controls = ttk.Frame(panel); controls.grid(row=8, column=0, sticky="ew")
         self.files_chat_send_button = RoundedButton(controls, text="Отправить", command=self.send_chat, style="Accent.TButton"); self.files_chat_send_button.pack(side="left", fill="x", expand=True, padx=(0, 3))
@@ -1127,7 +731,7 @@ class App(tk.Tk):
         ttk.Label(right, textvariable=self.cursor_attached_label).grid(row=2, column=0, sticky="w")
         cursor_attach = ttk.Frame(right); cursor_attach.grid(row=3, column=0, sticky="ew")
         RoundedButton(cursor_attach, text="Прикрепить…", command=self.attach_chat_file).pack(side="left", padx=(0, 4)); RoundedButton(cursor_attach, text="Очистить", command=self.clear_chat_files).pack(side="left")
-        self.cursor_chat_input = tk.Text(right, height=4, wrap="word", font=("Segoe UI", 10), padx=10, pady=8, background="#ffffff", foreground="#202123", insertbackground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#d1d5db", highlightcolor="#10a37f")
+        self.cursor_chat_input = tk.Text(right, height=4, wrap="word", font=("Segoe UI", 10), padx=10, pady=8, background="#ffffff", foreground="#202123", insertbackground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#d1d5db", highlightcolor="#0f8b6d")
         self.cursor_chat_input.grid(row=4, column=0, sticky="ew", pady=6); self.cursor_chat_input.bind("<Return>", self._chat_enter)
         cursor_controls = ttk.Frame(right); cursor_controls.grid(row=5, column=0, sticky="ew")
         self.cursor_chat_send_button = RoundedButton(cursor_controls, text="Отправить", command=self.send_chat, style="Accent.TButton"); self.cursor_chat_send_button.pack(side="left", fill="x", expand=True, padx=(0, 3))
@@ -1277,9 +881,9 @@ class App(tk.Tk):
         newline = "\r\n" if "\r\n" in text else "\n"
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         frame = ttk.Frame(self.cursor_editor_tabs); frame.columnconfigure(1, weight=1); frame.rowconfigure(0, weight=1)
-        gutter = tk.Text(frame, width=5, wrap="none", state="disabled", takefocus=False, font=("Cascadia Code", 10), background="#f7f7f8", foreground="#8b9098", borderwidth=0, padx=8, pady=10)
+        gutter = tk.Text(frame, width=5, wrap="none", state="disabled", takefocus=False, font=("Cascadia Code", 10), background="#f4f6f5", foreground="#8b9098", borderwidth=0, padx=8, pady=10)
         gutter.grid(row=0, column=0, sticky="ns")
-        editor = tk.Text(frame, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=("Cascadia Code", 10), background="#ffffff", foreground="#263238", insertbackground="#10a37f", selectbackground="#dff3ed", borderwidth=0, padx=12, pady=10)
+        editor = tk.Text(frame, wrap="none", undo=True, maxundo=-1, autoseparators=True, font=("Cascadia Code", 10), background="#ffffff", foreground="#263238", insertbackground="#0f8b6d", selectbackground="#d9eee6", borderwidth=0, padx=12, pady=10)
         editor.grid(row=0, column=1, sticky="nsew")
         yscroll = ttk.Scrollbar(frame, orient="vertical", command=lambda *args: (editor.yview(*args), gutter.yview(*args)))
         yscroll.grid(row=0, column=2, sticky="ns")
@@ -2214,7 +1818,7 @@ class App(tk.Tk):
         self.new_chat_button = RoundedButton(sidebar, text="＋ Новый чат", command=self.new_chat, style="Accent.TButton")
         self.new_chat_button.grid(row=1, column=0, sticky="ew", pady=(0,6))
         self.chat_listbox = tk.Listbox(sidebar, exportselection=False, activestyle="dotbox", font=("Segoe UI", 10))
-        self.chat_listbox.configure(background="#f0f2f5", foreground="#374151", selectbackground="#dff3ed", selectforeground="#145c49", borderwidth=0, highlightthickness=0, font=("Segoe UI", 10))
+        self.chat_listbox.configure(background="#edf1ef", foreground="#374151", selectbackground="#d9eee6", selectforeground="#145c49", borderwidth=0, highlightthickness=0, font=("Segoe UI", 10))
         self.chat_listbox.grid(row=2, column=0, sticky="nsew"); self.chat_listbox.bind("<<ListboxSelect>>", self._select_chat_from_list)
         chat_scroll = ttk.Scrollbar(sidebar, orient="vertical", command=self.chat_listbox.yview); chat_scroll.grid(row=2, column=1, sticky="ns")
         self.chat_listbox.configure(yscrollcommand=chat_scroll.set)
@@ -2251,7 +1855,7 @@ class App(tk.Tk):
         self.editor_panel = ttk.Frame(body, padding=6); self.editor_panel.columnconfigure(0, weight=1); self.editor_panel.rowconfigure(1, weight=1)
         self.project_file_label = tk.StringVar(value="Выберите файл проекта")
         ttk.Label(self.editor_panel, textvariable=self.project_file_label, style="Title.TLabel").grid(row=0, column=0, sticky="ew", pady=(0, 5))
-        self.project_editor = tk.Text(self.editor_panel, wrap="none", state="disabled", font=("Cascadia Code", 10), background="#ffffff", foreground="#374151", insertbackground="#10a37f", borderwidth=0, highlightthickness=1, highlightbackground="#e5e7eb")
+        self.project_editor = tk.Text(self.editor_panel, wrap="none", state="disabled", font=("Cascadia Code", 10), background="#ffffff", foreground="#374151", insertbackground="#0f8b6d", borderwidth=0, highlightthickness=1, highlightbackground="#e5e7eb")
         self.project_editor.grid(row=1, column=0, sticky="nsew")
         editor_scroll = ttk.Scrollbar(self.editor_panel, orient="vertical", command=self.project_editor.yview); editor_scroll.grid(row=1, column=1, sticky="ns"); self.project_editor.configure(yscrollcommand=editor_scroll.set)
         editor_actions = ttk.Frame(self.editor_panel); editor_actions.grid(row=2, column=0, sticky="ew", pady=4)
@@ -2259,7 +1863,7 @@ class App(tk.Tk):
         RoundedButton(editor_actions, text="Задача с файлом → diff", command=self.prepare_edit, style="Accent.TButton").pack(side="right", padx=2)
         transcript = ttk.Frame(body); transcript.columnconfigure(0, weight=1); transcript.rowconfigure(0, weight=1)
         body.add(transcript, weight=4); self.chat_body = body
-        self.chat_display = tk.Text(transcript, wrap="word", state="disabled", font=("Segoe UI", 11), padx=24, pady=18, background="#ffffff", foreground="#202123", insertbackground="#10a37f", selectbackground="#dff3ed", borderwidth=0, highlightthickness=0)
+        self.chat_display = tk.Text(transcript, wrap="word", state="disabled", font=("Segoe UI", 11), padx=24, pady=18, background="#ffffff", foreground="#202123", insertbackground="#0f8b6d", selectbackground="#d9eee6", borderwidth=0, highlightthickness=0)
         self.chat_display.grid(row=0, column=0, sticky="nsew")
         chat_history_scroll = ttk.Scrollbar(transcript, orient="vertical", command=self.chat_display.yview)
         chat_history_scroll.grid(row=0, column=1, sticky="ns"); self.chat_display.configure(yscrollcommand=chat_history_scroll.set)
@@ -2272,9 +1876,9 @@ class App(tk.Tk):
         attachment_actions = ttk.Frame(foot); attachment_actions.grid(row=0, column=1, padx=4)
         RoundedButton(attachment_actions, text="Прикрепить файлы…", command=self.attach_chat_file).pack(side="left", padx=2)
         RoundedButton(attachment_actions, text="Очистить вложения", command=self.clear_chat_files).pack(side="left", padx=2)
-        self.chat_composer = tk.Canvas(foot, height=112, background="#f7f7f8", bd=0, highlightthickness=0)
+        self.chat_composer = tk.Canvas(foot, height=112, background="#f4f6f5", bd=0, highlightthickness=0)
         self.chat_composer.grid(row=1, column=0, sticky="ew", pady=6)
-        self.chat_input = tk.Text(self.chat_composer, height=4, wrap="word", font=("Segoe UI", 10), padx=2, pady=6, background="#ffffff", foreground="#202123", insertbackground="#202123", selectbackground="#dff3ed", borderwidth=0, relief="flat", highlightthickness=0)
+        self.chat_input = tk.Text(self.chat_composer, height=4, wrap="word", font=("Segoe UI", 10), padx=2, pady=6, background="#ffffff", foreground="#202123", insertbackground="#202123", selectbackground="#d9eee6", borderwidth=0, relief="flat", highlightthickness=0)
         self.chat_composer_item = self.chat_composer.create_window(14, 10, anchor="nw", window=self.chat_input, width=600, height=90)
         self.chat_composer.bind("<Configure>", self._resize_chat_composer)
         self.chat_input.bind("<Return>", self._chat_enter)
@@ -2715,7 +2319,7 @@ class App(tk.Tk):
     def _show_edit_preview(self, path, original, edited, edit_kind, edit_encoding="utf-8"):
         win = tk.Toplevel(self); win.title(f"Проверка правок — {path.name}"); win.geometry("1000x680"); win.columnconfigure(0, weight=1); win.rowconfigure(1, weight=1)
         ttk.Label(win, text="Проверьте каждую правку. Исходник пока не менялся; резервная копия создаётся только при замене.", padding=8).grid(row=0, column=0, sticky="w")
-        diff = tk.Text(win, wrap="none", font=("Consolas", 10), background="#ffffff", foreground="#202123", insertbackground="#202123", selectbackground="#dff3ed", borderwidth=0, padx=10, pady=10); diff.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
+        diff = tk.Text(win, wrap="none", font=("Consolas", 10), background="#ffffff", foreground="#202123", insertbackground="#202123", selectbackground="#d9eee6", borderwidth=0, padx=10, pady=10); diff.grid(row=1, column=0, sticky="nsew", padx=8, pady=4)
         if edit_kind == "excel":
             lines = ["Изменения ячеек (файл не менялся):"]
             for change in edited:
@@ -2783,7 +2387,6 @@ class App(tk.Tk):
             while True: self.status.set(self.events.get_nowait()); self._refresh_results()
         except queue.Empty: pass
         self.after(500, self._poll)
-
 
 if __name__ == "__main__":
     # Needed for the standard-library simpledialog helper on all Tk builds.

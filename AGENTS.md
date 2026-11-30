@@ -35,8 +35,8 @@
 
 ## Code map
 
-- **Startup and persistence:** `app_data`, `read_config`, `write_config`, `App.__init__`, `App._build`, and `CreateShortcut.ps1`.
-- **Text extraction and index:** `clean_html`, `xml_text`, `extract_text`, `Index.scan`, `Index.search`, `Index.find_relevant`, `Index.refresh_path`, and `Index.relocate`.
+- **Startup and persistence:** `file_data.app_data`, `read_config`, `write_config`, `App.__init__`, `App._build`, and `CreateShortcut.ps1`.
+- **Text extraction and index:** `file_data.clean_html`, `xml_text`, `extract_text`, `Index.scan`, `Index.search`, `Index.find_relevant`, `Index.refresh_path`, and `Index.relocate`.
 - **Model catalog and inference:** `discover_model_files`, `resolve_model_path`, `install_inference_runtime`, `runtime_environment`, `local_chat`, `compact_chat_messages`, `split_model_reasoning`, and `stop_local_inference`.
 - **Reviewed document changes:** `read_editable_text`, `docx_paragraphs`, `write_docx_edits`, `excel_workbook_text`, `validate_excel_operations`, and `write_excel_operations`; UI entry points include `App.prepare_edit`, `App._show_edit_preview`, `App._save_edit_copy`, and `App._replace_with_backup`.
 - **Files and Search:** `App.add_folder`, `App.remove_folder`, `App.scan`, `App._refresh_results`, `App.ask_ai`, and `App.organize_ai`.
