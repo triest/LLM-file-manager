@@ -67,8 +67,73 @@ class TextAndSearchTests(unittest.TestCase):
             self.assertEqual(found["qwen2.5:7b"], blob.resolve())
             self.assertEqual(found["coder"], direct.resolve())
 
+    def test_split_gguf_is_listed_once_by_model_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = root / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+            second = root / "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf"
+            first.write_bytes(b"first shard")
+            second.write_bytes(b"second shard")
+            with patch.object(app, "lmstudio_model_dir", return_value=None):
+                found = app.discover_model_files(root)
+            self.assertEqual(found, {"Qwen4-35B-A3B-UD-IQ3_XXS": first.resolve()})
+            self.assertEqual(app.discover_model_files(second), {})
+
+    def test_model_discovery_includes_lmstudio_download_folder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app_home = root / "home"
+            downloads = root / "LM-Models"
+            downloads.mkdir()
+            model = downloads / "coder.gguf"
+            model.write_bytes(b"gguf")
+            settings = app_home / ".lmstudio" / "settings.json"
+            settings.parent.mkdir(parents=True)
+            settings.write_text(json.dumps({"downloadsFolder": str(downloads)}), encoding="utf-8")
+            with patch.object(app.Path, "home", return_value=app_home):
+                found = app.discover_model_files(root / "selected-models")
+            self.assertEqual(found, {"coder": model.resolve()})
+
 
 class ContextTests(unittest.TestCase):
+    def test_image_generation_request_detection_is_explicit(self):
+        self.assertTrue(app.is_image_generation_request("Сгенерируй изображение: лунный город"))
+        self.assertTrue(app.is_image_generation_request("Нарисуй портрет в стиле акварели"))
+        self.assertFalse(app.is_image_generation_request("Как нарисовать портрет?"))
+
+    def test_image_generation_uses_local_comfy_api_and_selected_checkpoint(self):
+        class Response:
+            def __init__(self, payload): self.payload = payload
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def read(self): return self.payload
+        replies = [
+            Response(json.dumps({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["chatrxl-uncensored-fp16.safetensors"]]}}}}).encode()),
+            Response(b'{"prompt_id":"job-1"}'),
+            Response(json.dumps({"job-1": {"outputs": {"7": {"images": [{"filename": "result.png", "type": "output"}]}}}}).encode()),
+            Response(bytes([137]) + b"PNG\r\n\x1a\nimage"),
+        ]
+        with patch.object(app.urllib.request, "urlopen", side_effect=replies) as open_url, patch.object(app.time, "sleep"):
+            image = app.comfy_generate_checkpoint_image("a quiet forest", timeout=3)
+        self.assertTrue(image.startswith(bytes([137]) + b"PNG"))
+        body = json.loads(open_url.call_args_list[1].args[0].data)
+        self.assertEqual(body["prompt"]["1"]["inputs"]["ckpt_name"], "chatrxl-uncensored-fp16.safetensors")
+        self.assertEqual(body["prompt"]["2"]["inputs"]["text"], "a quiet forest")
+
+    def test_image_generation_rejects_non_loopback_server(self):
+        with self.assertRaisesRegex(ValueError, "только через локальный ComfyUI"):
+            app.comfy_generate_checkpoint_image("prompt", base_url="https://example.com")
+
+    def test_goal_mode_is_task_agnostic_and_tracks_verifiable_progress(self):
+        instructions = app.goal_mode_instructions("Отладить программу")
+        self.assertIn("Цель пользователя: Отладить программу", instructions)
+        self.assertIn("статус цели", instructions)
+        self.assertIn("проверяемого результата", instructions)
+        self.assertIn("не имеет доступа к файловой системе", instructions)
+
+    def test_goal_mode_asks_for_goal_when_empty(self):
+        self.assertIn("сформулировать желаемый результат", app.goal_mode_instructions())
+
     def test_compaction_drops_old_runtime_errors_and_keeps_latest_request(self):
         messages = [
             {"role": "system", "content": "rules"},
@@ -260,12 +325,12 @@ class TkWorkflowTests(unittest.TestCase):
                     for tab, message, mode in ((window.chat_tab, "chat flow", "Обычный чат"),
                                                (window.files_tab, "files flow", "Обычный чат"),
                                                (window.cursor_tab, "cursor flow", "Режим Cursor"),
-                                               (window.chat_tab, "goal flow", "Работа по цели")):
+                                               (window.chat_tab, "goal flow", "Режим цели")):
                         window.main_notebook.select(tab)
                         window.update()
                         window.new_chat()
                         window.chat_mode_var.set(mode)
-                        if mode == "Работа по цели":
+                        if mode == "Режим цели":
                             window.goal_var.set("Подтвердить работу режима цели")
                         window.chat_input.delete("1.0", "end")
                         window.chat_input.insert("1.0", message)
@@ -315,6 +380,14 @@ class TkWorkflowTests(unittest.TestCase):
                     self.assertFalse(origin_chat["unread"])
 
                     self.assertIn("Подтвердить работу режима цели", fake_chat.calls[3][0]["content"])
+
+                    window.main_notebook.select(window.chat_tab)
+                    window.update()
+                    window.new_chat()
+                    with patch.object(window, "_run_image_generation") as image_generation:
+                        window.chat_input.insert("1.0", "Сгенерируй изображение: лунный город")
+                        window.send_chat()
+                        image_generation.assert_called_once_with("Сгенерируй изображение: лунный город")
 
                     window.main_notebook.select(window.files_tab)
                     window.update()

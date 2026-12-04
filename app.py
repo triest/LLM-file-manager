@@ -54,7 +54,7 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 MAX_REQUEST_CHARS = 90_000
 CUDA_CONTEXT_TOKENS = 65_536
 CUDA_ORIGINAL_CONTEXT_TOKENS = 32_768
-CUDA_RUNTIME_VERSION = "b12780"
+CUDA_RUNTIME_VERSION = "b12969"
 CUDA_RUNTIME_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{CUDA_RUNTIME_VERSION}/llama-{CUDA_RUNTIME_VERSION}-bin-win-cuda-12.4-x64.zip"
 CUDA_RUNTIME_DIR = Path(os.environ.get("APPDATA", Path.home())) / "LocalFileManager" / "runtime" / f"llama-cpp-{CUDA_RUNTIME_VERSION}"
 _INFERENCE_LOCK = threading.RLock()
@@ -120,7 +120,9 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
     """Read GGUF model paths from model manifests or a plain folder of GGUF files."""
     root = Path(models_dir).expanduser()
     found = {}
-    if root.is_file() and root.suffix.lower() == ".gguf": return {root.stem: root.resolve()}
+    if root.is_file() and root.suffix.lower() == ".gguf":
+        entry = gguf_model_entry(root)
+        return {entry[0]: entry[1]} if entry else {}
     manifest_root = root / "manifests"
     if manifest_root.is_dir():
         for manifest_path in manifest_root.rglob("*"):
@@ -138,10 +140,36 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
             if len(relative) >= 3:
                 label = "/".join(relative[2:-1]) + ":" + relative[-1]
                 found[label] = blob.resolve()
-    if root.is_dir():
-        for model_path in root.rglob("*.gguf"):
-            if model_path.is_file(): found.setdefault(model_path.stem, model_path.resolve())
+    search_roots = [root]
+    lmstudio_root = lmstudio_model_dir()
+    if lmstudio_root and lmstudio_root != root.resolve(): search_roots.append(lmstudio_root)
+    for search_root in search_roots:
+        if not search_root.is_dir(): continue
+        for model_path in search_root.rglob("*.gguf"):
+            entry = gguf_model_entry(model_path)
+            if entry: found.setdefault(*entry)
     return dict(sorted(found.items(), key=lambda item: item[0].casefold()))
+
+def gguf_model_entry(model_path: str | Path):
+    """Return the display label and first shard path for a GGUF model file."""
+    path = Path(model_path).expanduser()
+    shard = re.search(r"-([0-9]{5})-of-([0-9]{5})$", path.stem, re.IGNORECASE)
+    if shard:
+        if shard.group(1) != "00001": return None
+        label = path.stem[:shard.start()]
+    else:
+        label = path.stem
+    return label, path.resolve()
+
+def lmstudio_model_dir(settings_path: str | Path | None = None) -> Path | None:
+    """Read LM Studio's local download directory without using its runtime or APIs."""
+    settings = Path(settings_path) if settings_path else Path.home() / ".lmstudio" / "settings.json"
+    try:
+        downloads = json.loads(settings.read_text(encoding="utf-8")).get("downloadsFolder", "")
+        folder = Path(downloads).expanduser() if isinstance(downloads, str) and downloads.strip() else None
+        return folder.resolve() if folder and folder.is_dir() else None
+    except (OSError, ValueError, TypeError):
+        return None
 
 def resolve_model_path(models_dir: str | Path, model: str) -> Path:
     root = Path(models_dir).expanduser()
@@ -153,7 +181,8 @@ def resolve_model_path(models_dir: str | Path, model: str) -> Path:
         saved = json.loads((app_data() / "config.json").read_text(encoding="utf-8"))
         for item in saved.get("model_files", []):
             candidate = Path(item).expanduser()
-            if candidate.is_file() and candidate.suffix.lower() == ".gguf" and candidate.stem == model: return candidate.resolve()
+            entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
+            if entry and entry[0] == model: return entry[1]
     except (OSError, ValueError, TypeError, AttributeError): pass
     raise FileNotFoundError(f"Модель «{model}» не найдена в папке:\n{root}\nВыберите папку с файлами GGUF или хранилище моделей с каталогами manifests/blobs.")
 
@@ -162,6 +191,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
     if not executable:
         raise RuntimeError("Встроенный движок диалоговых шаблонов устанавливается автоматически. Подождите минуту и повторите запрос.")
     model_path = resolve_model_path(models_dir, model)
+    qwen4_model = "qwen4" in (model + " " + model_path.stem).casefold()
     if any(message.get("_image_paths") for message in messages):
         raise ValueError("Для вложенных изображений выберите модель и формат, поддерживаемые встроенным GGUF-движком.")
     compacted_messages, original_chars, sent_chars = compact_chat_messages(messages)
@@ -173,7 +203,8 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         log_event(f"CUDA_DEVICE_ERROR model={model!r} exit={device_check.returncode} detail={detail!r}")
         raise RuntimeError("CUDA-видеокарта не обнаружена встроенным движком. Проверьте драйвер NVIDIA и журнал приложения.\n" + detail)
     cuda_device = cuda_match.group(1)
-    log_event(f"CUDA_DEVICE_SELECTED name={cuda_device} devices={device_check.stdout.strip()!r} gpu_layers=all context_tokens={CUDA_CONTEXT_TOKENS} kv_cache=q4_0 rope_scaling=yarn scale=2 orig_ctx={CUDA_ORIGINAL_CONTEXT_TOKENS}")
+    rope_config = "native" if qwen4_model else f"yarn scale=2 orig_ctx={CUDA_ORIGINAL_CONTEXT_TOKENS}"
+    log_event(f"CUDA_DEVICE_SELECTED name={cuda_device} devices={device_check.stdout.strip()!r} gpu_layers=all context_tokens={CUDA_CONTEXT_TOKENS} kv_cache=q4_0 rope_scaling={rope_config}")
     system = next((str(item.get("content", "")) for item in compacted_messages if item.get("role") == "system"), "Отвечай на языке пользователя.")
     turns = [item for item in compacted_messages if item.get("role") != "system"]
     prompt = "\n\n".join(("Пользователь" if item.get("role") == "user" else "Ассистент") + ":\n" + str(item.get("content", "")) for item in turns)
@@ -190,10 +221,11 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
             temp = Path(temp_dir); prompt_file = temp / "prompt.txt"; system_file = temp / "system.txt"
             prompt_file.write_text(prompt, encoding="utf-8"); system_file.write_text(system, encoding="utf-8")
             command = [str(executable), "-m", str(model_path), "-f", str(prompt_file), "--system-prompt-file", str(system_file),
-                       "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(CUDA_CONTEXT_TOKENS),
-                       "--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(CUDA_ORIGINAL_CONTEXT_TOKENS),
-                       "-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
-                       "--simple-io", "--conversation", "--single-turn", "--no-display-prompt"]
+                       "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(CUDA_CONTEXT_TOKENS)]
+            if not qwen4_model:
+                command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(CUDA_ORIGINAL_CONTEXT_TOKENS)])
+            command.extend(["-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
+                            "--simple-io", "--conversation", "--single-turn", "--no-display-prompt"])
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                        encoding="utf-8", errors="replace",
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=runtime_environment())
@@ -315,6 +347,69 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
     text = re.sub(r"</?(?:think|thinking|analysis)\s*>|<\|/?think\|>", "", text, flags=re.IGNORECASE).strip()
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)
+
+def goal_mode_instructions(goal: str = "") -> str:
+    """Build persistent, task-agnostic instructions for goal-oriented chats."""
+    instructions = (
+        "Режим цели: веди эту переписку как работу над результатом, а не как разовый вопрос. "
+        "Это подходит для любых задач: например, отладки программы, разработки функции, анализа документа или подготовки плана. "
+        "Сохраняй непрерывность по истории чата. В каждом ответе коротко указывай статус цели, что уже проверено/сделано, "
+        "следующий конкретный шаг и что нужно от пользователя, если без этого нельзя продолжить. "
+        "Не объявляй цель выполненной без проверяемого результата; если задача завершена, перечисли результат и способ проверки. "
+        "Если нужна правка файла, попроси пользователя выбрать или прикрепить его либо используй активный редактор; "
+        "предложи проверяемое изменение, но не утверждай, что запускал код или менял файлы. "
+        "Модель не имеет доступа к файловой системе и инструментам; любые изменения сохраняются только через предпросмотр и явное подтверждение. "
+        "Делай посильный шаг сразу, не превращай работу в длинный список вопросов, и задавай только вопросы, блокирующие продолжение."
+    )
+    goal = str(goal or "").strip()
+    return instructions + ("\nЦель пользователя: " + goal if goal else "\nПопроси пользователя сформулировать желаемый результат.")
+
+def is_image_generation_request(prompt: str) -> bool:
+    return bool(re.search(r"(?:нарисуй|сгенерируй\s+(?:картинк|изображени)|создай\s+(?:картинк|изображени)|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image)", prompt, re.IGNORECASE))
+
+def comfy_generate_checkpoint_image(prompt: str, base_url="http://127.0.0.1:8188", timeout=600) -> bytes:
+    """Generate with a locally installed ComfyUI checkpoint; only loopback URLs are allowed."""
+    from urllib.parse import urlencode, urlsplit
+    parsed = urlsplit(base_url)
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("Генерация разрешена только через локальный ComfyUI на этом компьютере.")
+    base_url = base_url.rstrip("/")
+    def get_json(url):
+        with urllib.request.urlopen(url, timeout=15) as response: return json.loads(response.read().decode("utf-8"))
+    try:
+        checkpoints = get_json(base_url + "/object_info/CheckpointLoaderSimple")["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
+        raise RuntimeError("Не удалось получить список локальных ComfyUI checkpoint-моделей. Проверьте, что ComfyUI запущен.") from error
+    if not checkpoints: raise RuntimeError("В ComfyUI не найдена готовая checkpoint-модель для генерации.")
+    checkpoint = next((name for name in checkpoints if "chatrxl" in name.casefold()), checkpoints[0])
+    workflow = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "low quality, blurry, distorted", "clip": ["1", 1]}},
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+        "5": {"class_type": "KSampler", "inputs": {"seed": int(time.time_ns() % (2**32)), "steps": 25, "cfg": 7.0, "sampler_name": "euler", "scheduler": "normal", "denoise": 1.0, "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0]}},
+        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+        "7": {"class_type": "SaveImage", "inputs": {"filename_prefix": "LocalFileManager", "images": ["6", 0]}},
+    }
+    payload = json.dumps({"prompt": workflow, "client_id": uuid.uuid4().hex}).encode("utf-8")
+    request = urllib.request.Request(base_url + "/prompt", data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response: prompt_id = json.loads(response.read().decode("utf-8"))["prompt_id"]
+    except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
+        raise RuntimeError("ComfyUI не принял локальный workflow. Проверьте установленный checkpoint и журнал ComfyUI.") from error
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        try: history = get_json(base_url + "/history/" + prompt_id).get(prompt_id, {})
+        except (OSError, ValueError, urllib.error.URLError): continue
+        outputs = history.get("outputs", {})
+        files = [image for node in outputs.values() for image in node.get("images", [])]
+        if files:
+            image = files[0]
+            query = urlencode({"filename": image["filename"], "subfolder": image.get("subfolder", ""), "type": image.get("type", "output")})
+            with urllib.request.urlopen(base_url + "/view?" + query, timeout=30) as response: return response.read()
+        if history.get("status", {}).get("status_str") == "error": raise RuntimeError("ComfyUI завершил генерацию с ошибкой. Проверьте его локальный журнал и наличие модели.")
+    raise TimeoutError("Локальная генерация не завершилась за отведённое время. Проверьте очередь ComfyUI.")
 
 def _is_model_runtime_artifact(message: dict) -> bool:
     """Do not feed prior runtime errors or llama.cpp banners back as conversation turns."""
@@ -484,7 +579,8 @@ class App(tk.Tk):
         self.model_catalog = discover_model_files(self.model_dir_var.get())
         for item in self.config_data.get("model_files", []):
             candidate = Path(item).expanduser()
-            if candidate.is_file() and candidate.suffix.lower() == ".gguf": self.model_catalog.setdefault(candidate.stem, candidate.resolve())
+            entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
+            if entry: self.model_catalog.setdefault(*entry)
         if self.model_catalog and self.model.get() not in self.model_catalog:
             self.model.set(next(iter(self.model_catalog)))
         self.runtime_ready = runtime_executable() is not None and runtime_chat_executable() is not None
@@ -603,7 +699,7 @@ class App(tk.Tk):
         self.files_chat_model_box.grid(row=0, column=1, sticky="e", padx=4); self.files_chat_model_box.bind("<<ComboboxSelected>>", self._model_changed)
         RoundedButton(top, text="Обновить модели", command=self.check_models).grid(row=0, column=2, padx=2)
         chat_row = ttk.Frame(panel); chat_row.grid(row=1, column=0, sticky="ew", pady=(6, 2)); chat_row.columnconfigure(0, weight=1)
-        self.files_chat_mode_box = ttk.Combobox(chat_row, textvariable=self.chat_mode_var, values=["Обычный чат", "Работа по цели", "Режим Cursor"], state="readonly", width=18)
+        self.files_chat_mode_box = ttk.Combobox(chat_row, textvariable=self.chat_mode_var, values=["Обычный чат", "Режим цели", "Режим Cursor"], state="readonly", width=18)
         self.files_chat_mode_box.grid(row=0, column=0, sticky="w"); self.files_chat_mode_box.bind("<<ComboboxSelected>>", self._mode_changed)
         self.files_chat_ids = []; self.files_chat_var = tk.StringVar()
         self.files_chat_box = ttk.Combobox(chat_row, textvariable=self.files_chat_var, state="readonly")
@@ -614,7 +710,7 @@ class App(tk.Tk):
         self.files_chat_folder_label = tk.StringVar(value=self.chat_working_dir or "Папка не выбрана")
         ttk.Label(folder_row, textvariable=self.files_chat_folder_label, style="Muted.TLabel").grid(row=0, column=1, sticky="ew")
         goal_row = ttk.Frame(panel); goal_row.grid(row=3, column=0, sticky="ew", pady=(2, 3)); goal_row.columnconfigure(1, weight=1)
-        ttk.Label(goal_row, text="Цель:").grid(row=0, column=0, sticky="w")
+        ttk.Label(goal_row, text="Желаемый результат:").grid(row=0, column=0, sticky="w")
         self.files_goal_entry = RoundedEntry(goal_row, textvariable=self.goal_var)
         self.files_goal_entry.grid(row=0, column=1, sticky="ew", padx=5)
         self.files_goal_entry.bind("<FocusOut>", lambda _e: self._save_current_chat()); self.files_goal_entry.bind("<Return>", lambda _e: self._save_current_chat())
@@ -1579,7 +1675,8 @@ class App(tk.Tk):
         self.model_catalog = dict(names)
         for item in self.config_data.get("model_files", []):
             candidate = Path(item).expanduser()
-            if candidate.is_file() and candidate.suffix.lower() == ".gguf": self.model_catalog.setdefault(candidate.stem, candidate.resolve())
+            entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
+            if entry: self.model_catalog.setdefault(*entry)
         choices = tuple(self.model_catalog)
         self.model_box.configure(values=choices)
         self.chat_model_box.configure(values=choices)
@@ -1692,7 +1789,7 @@ class App(tk.Tk):
         self.active_chat_id = chat_id; self.chat_history = list(chat.get("history", []))
         self._clear_cursor_search_results()
         self.chat_attachments = list(chat.get("attachments", [])); saved_mode = chat.get("mode", "Обычный чат")
-        self.chat_mode_var.set("Режим Cursor" if saved_mode == "Код проекта" else saved_mode)
+        self.chat_mode_var.set("Режим Cursor" if saved_mode == "Код проекта" else "Режим цели" if saved_mode == "Работа по цели" else saved_mode)
         self.goal_var.set(chat.get("goal", "")); self.last_assistant_answer = chat.get("last_answer", "")
         saved_dir = chat.get("working_dir", self.config_data.get("chat_working_dir", ""))
         self.chat_working_dir = saved_dir if saved_dir and Path(saved_dir).is_dir() else ""
@@ -1720,12 +1817,12 @@ class App(tk.Tk):
             self.chat_mode_var.set(active.get("mode", "Обычный чат") if active else "Обычный чат")
             return
         self._update_chat_mode_ui(); self._save_current_chat()
-        if self.chat_mode_var.get() == "Работа по цели":
+        if self.chat_mode_var.get() == "Режим цели":
             goal_entry = self.files_goal_entry if self.main_notebook.select() == str(self.files_tab) and hasattr(self, "files_goal_entry") else self.goal_entry
             goal_entry.focus_set()
 
     def _update_chat_mode_ui(self):
-        if self.chat_mode_var.get() == "Работа по цели":
+        if self.chat_mode_var.get() == "Режим цели":
             self.goal_bar.grid(row=2, column=0, sticky="ew")
             if hasattr(self, "files_goal_bar"): self.files_goal_bar.grid()
         else:
@@ -1824,7 +1921,7 @@ class App(tk.Tk):
         self.chat_listbox.configure(yscrollcommand=chat_scroll.set)
         head = ttk.Frame(main, padding=8); head.grid(row=0, column=0, sticky="ew"); head.columnconfigure(1, weight=1)
         ttk.Label(head, text="Режим:").grid(row=0, column=0)
-        self.chat_mode_box = ttk.Combobox(head, textvariable=self.chat_mode_var, values=["Обычный чат", "Работа по цели", "Режим Cursor"], state="readonly", width=18)
+        self.chat_mode_box = ttk.Combobox(head, textvariable=self.chat_mode_var, values=["Обычный чат", "Режим цели", "Режим Cursor"], state="readonly", width=18)
         self.chat_mode_box.grid(row=0, column=1, sticky="w", padx=6); self.chat_mode_box.bind("<<ComboboxSelected>>", self._mode_changed)
         ttk.Label(head, text="Модель:").grid(row=0, column=2)
         self.chat_model_box = ttk.Combobox(head, textvariable=self.model, values=self.model_box.cget("values"), width=20)
@@ -1837,7 +1934,7 @@ class App(tk.Tk):
         ttk.Label(folder_bar, textvariable=self.chat_folder_label).grid(row=0, column=1, sticky="ew")
         RoundedButton(folder_bar, text="Открыть папку", command=self.open_chat_working_dir).grid(row=0, column=2, padx=6)
         self.goal_bar = ttk.Frame(main, padding=(8, 0, 8, 6)); self.goal_bar.columnconfigure(1, weight=1)
-        ttk.Label(self.goal_bar, text="Цель:").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.goal_bar, text="Желаемый результат:").grid(row=0, column=0, sticky="w")
         self.goal_entry = RoundedEntry(self.goal_bar, textvariable=self.goal_var)
         self.goal_entry.grid(row=0, column=1, sticky="ew", padx=6); self.goal_entry.bind("<FocusOut>", lambda _e: self._save_current_chat()); self.goal_entry.bind("<Return>", lambda _e: self._save_current_chat())
         body = ttk.Panedwindow(main, orient="horizontal"); body.grid(row=3, column=0, sticky="nsew", padx=8)
@@ -1921,7 +2018,7 @@ class App(tk.Tk):
             if not display or not display.winfo_exists(): continue
             display.configure(state="normal"); display.delete("1.0", "end")
             if not self.chat_history:
-                mode_hint = {"Работа по цели": "Опишите цель в поле выше — чат поможет двигаться по шагам.", "Режим Cursor": "Выберите проект и файл. Запрос отправьте прямо в этой панели; правки появятся в diff и применятся только после подтверждения.", "Обычный чат": "Задавайте вопросы и прикрепляйте файлы."}.get(self.chat_mode_var.get(), "Задавайте вопросы.")
+                mode_hint = {"Режим цели": "Опишите любой желаемый результат — например, отладить программу. Чат будет вести статус и следующий шаг.", "Режим Cursor": "Выберите проект и файл. Запрос отправьте прямо в этой панели; правки появятся в diff и применятся только после подтверждения.", "Обычный чат": "Задавайте вопросы и прикрепляйте файлы."}.get(self.chat_mode_var.get(), "Задавайте вопросы.")
                 display.insert("end", f"Локальный чат\n\n{mode_hint}\n\nМодель не имеет доступа к файловой системе и не может удалять файлы.", "system")
             for item in self.chat_history:
                 label = "Вы" if item["role"] == "user" else "Локальная модель"
@@ -2033,10 +2130,8 @@ class App(tk.Tk):
         file_context = []
         if any(item.get("image") for item in self.chat_attachments):
             system += "\nК беседе приложено изображение. Если выбранная модель не умеет анализировать изображения, прямо сообщи об этом пользователю."
-        if self.chat_mode_var.get() == "Работа по цели":
-            goal = self.goal_var.get().strip()
-            system += "\nРежим работы по цели: помогай последовательно достигать явно указанной цели, предлагай следующий конкретный шаг и учитывай предыдущие сообщения."
-            if goal: system += "\nЦель пользователя: " + goal
+        if self.chat_mode_var.get() == "Режим цели":
+            system += "\n" + goal_mode_instructions(self.goal_var.get())
         elif self.chat_mode_var.get() == "Режим Cursor":
             system += "\nРежим Cursor: анализируй только открытый в редакторе файл и явно приложенные файлы. Помогай с кодом и предлагай точные правки. Рабочая папка не означает автоматический доступ к остальным файлам проекта."
             if self.chat_project_dirs: system += "\nПроекты: " + ", ".join(Path(p).name for p in self.chat_project_dirs)
@@ -2100,6 +2195,14 @@ class App(tk.Tk):
         if not prompt: return
         search_terms = extract_file_search_query(prompt)
         edit_words = re.search(r"\b(измени|изменить|исправь|исправить|добавь|добавить|заполни|заполнить|замени|заменить|перепиши|переписать|отредактируй|отредактировать|переведи|перевести|сократи|сократить|обнови|обновить|change|edit|update|rewrite|fill|translate|format)\b", prompt, re.IGNORECASE)
+        if is_image_generation_request(prompt):
+            if any(item.get("image") for item in self.chat_attachments):
+                messagebox.showinfo(APP_NAME, "Генерация по текстовому описанию доступна сейчас. Для редактирования с исходным изображением нужна отдельная workflow ComfyUI.")
+                return
+            self.chat_input.delete("1.0", "end")
+            self.chat_history.append({"role": "user", "content": prompt}); self._render_chat(); self._save_current_chat()
+            self._run_image_generation(prompt)
+            return
         files_tab_active = self.main_notebook.select() == str(self.files_tab)
         active_path = (getattr(self, "project_file_path", None) if self.chat_mode_var.get() == "Режим Cursor" and not files_tab_active else None)
         candidate = active_path or self.chat_edit_path
@@ -2130,6 +2233,50 @@ class App(tk.Tk):
             self.status.set("Поиск по локальному индексу завершён")
             return
         self._run_chat(self._chat_messages(), purpose="chat")
+
+    def _run_image_generation(self, prompt):
+        self.chat_busy = True; self.active_request_purpose = "image"; self.active_request_chat_id = self.active_chat_id
+        request_chat_id = self.active_chat_id; self._sync_chat_controls()
+        self.status.set("Локальный ComfyUI создаёт изображение…")
+        def work():
+            try:
+                image_bytes = comfy_generate_checkpoint_image(prompt)
+                if not image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("ComfyUI вернул файл в неподдерживаемом формате; ожидался PNG.")
+                if self._closing: return
+                try: self.after(0, lambda data=image_bytes: self._image_generation_done(data, request_chat_id))
+                except tk.TclError: pass
+            except Exception as error:
+                if self._closing: return
+                try: self.after(0, lambda message=str(error): self._image_generation_error(message, request_chat_id))
+                except tk.TclError: pass
+        threading.Thread(target=work, daemon=True).start()
+
+    def _image_generation_done(self, image_bytes, request_chat_id):
+        self.chat_busy = False; self.active_request_purpose = None; self.active_request_chat_id = None; self._sync_chat_controls()
+        path = filedialog.asksaveasfilename(title="Сохранить сгенерированное изображение", initialdir=self.chat_working_dir if Path(self.chat_working_dir).is_dir() else str(Path.home()), initialfile="generated-image.png", defaultextension=".png", filetypes=[("PNG", "*.png")])
+        if path:
+            try:
+                Path(path).write_bytes(image_bytes)
+                answer = f"Изображение сгенерировано локально и сохранено:\n{path}"
+            except OSError as error: answer = f"Изображение готово, но сохранить его не удалось: {error}"
+        else: answer = "Изображение сгенерировано локально, сохранение отменено. Повторите запрос, чтобы выбрать место сохранения."
+        self._append_image_generation_answer(answer, request_chat_id)
+
+    def _image_generation_error(self, error, request_chat_id):
+        self.chat_busy = False; self.active_request_purpose = None; self.active_request_chat_id = None; self._sync_chat_controls()
+        self.status.set("ComfyUI не создал изображение")
+        self._append_image_generation_answer("Не удалось создать изображение локально:\n" + error, request_chat_id)
+
+    def _append_image_generation_answer(self, answer, request_chat_id):
+        if request_chat_id and request_chat_id != self.active_chat_id:
+            chat = next((item for item in self.chats if item.get("id") == request_chat_id), None)
+            if chat:
+                chat.setdefault("history", []).append({"role": "assistant", "content": answer})
+                chat["last_answer"] = answer; chat["unread"] = True; chat["updated"] = time.time()
+                self._write_chats(); self._notify_chat_unread(chat); return
+        self.chat_history.append({"role": "assistant", "content": answer}); self.last_assistant_answer = answer
+        self._render_chat(); self._save_current_chat(); self.status.set("Изображение готово")
 
     def save_chat_answer(self):
         if not self.last_assistant_answer:
