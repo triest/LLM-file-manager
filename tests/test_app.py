@@ -224,10 +224,10 @@ class DocumentEditTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr=""):
+    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model"):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        model_path = Path(temp.name) / "model.gguf"
+        model_path = Path(temp.name) / (model_name + ".gguf")
         model_path.write_bytes(b"fake model")
         commands = []
         logs = []
@@ -260,7 +260,7 @@ class RuntimeTests(unittest.TestCase):
              patch.object(app.subprocess, "Popen", side_effect=FakeProcess), \
              patch.object(app, "log_event", side_effect=logs.append):
             try:
-                answer = app.local_chat(temp.name, "test-model", [{"role": "user", "content": "safe test question"}], timeout=2)
+                answer = app.local_chat(temp.name, model_name, [{"role": "user", "content": "safe test question"}], timeout=2)
             except RuntimeError:
                 answer = None
         return answer, commands, logs
@@ -277,6 +277,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(args[args.index("-ctk") + 1], "q4_0")
         self.assertEqual(args[args.index("-ctv") + 1], "q4_0")
         self.assertEqual(args[args.index("-fa") + 1], "on")
+
+    def test_qwen4_keeps_compute_layers_on_cuda_and_streams_ple_from_cpu_buffer(self):
+        answer, commands, logs = self._run_fake_runtime(model_name="Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3")
+        args = commands[0]
+        self.assertEqual(answer, "Проверочный ответ")
+        self.assertEqual(args[args.index("-dev") + 1], "CUDA0")
+        self.assertEqual(args[args.index("-ngl") + 1], "999")
+        self.assertEqual(args[args.index("-ot") + 1], "per_layer_token_embd=CPU")
+        self.assertEqual(args[args.index("--load-mode") + 1], "mmap")
+        self.assertEqual(args[args.index("--lazy-mode") + 1], "on")
+        self.assertNotIn("--rope-scaling", args)
+        self.assertIn("rope_scaling=native", "\n".join(logs))
 
     def test_runtime_errors_do_not_write_model_or_prompt_text_to_logs(self):
         secret = "SENSITIVE-ATTACHMENT-TEXT"

@@ -54,7 +54,7 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 MAX_REQUEST_CHARS = 90_000
 CUDA_CONTEXT_TOKENS = 65_536
 CUDA_ORIGINAL_CONTEXT_TOKENS = 32_768
-CUDA_RUNTIME_VERSION = "b12969"
+CUDA_RUNTIME_VERSION = "b12973"
 CUDA_RUNTIME_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{CUDA_RUNTIME_VERSION}/llama-{CUDA_RUNTIME_VERSION}-bin-win-cuda-12.4-x64.zip"
 CUDA_RUNTIME_DIR = Path(os.environ.get("APPDATA", Path.home())) / "LocalFileManager" / "runtime" / f"llama-cpp-{CUDA_RUNTIME_VERSION}"
 _INFERENCE_LOCK = threading.RLock()
@@ -222,7 +222,12 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
             prompt_file.write_text(prompt, encoding="utf-8"); system_file.write_text(system, encoding="utf-8")
             command = [str(executable), "-m", str(model_path), "-f", str(prompt_file), "--system-prompt-file", str(system_file),
                        "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(CUDA_CONTEXT_TOKENS)]
-            if not qwen4_model:
+            if qwen4_model:
+                # Qwen4's PLE/ngram table is not a transformer layer. Keep all
+                # compute layers on CUDA while lazily reading this large tensor
+                # from the model files through the CPU buffer.
+                command.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"])
+            else:
                 command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(CUDA_ORIGINAL_CONTEXT_TOKENS)])
             command.extend(["-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
                             "--simple-io", "--conversation", "--single-turn", "--no-display-prompt"])
@@ -270,6 +275,12 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                     "Автономный llama.cpp не может загрузить этот вариант напрямую; обновление CUDA-runtime "
                     "не исправляет несовместимые метаданные. Добавьте отдельный GGUF, подготовленный для llama.cpp, "
                     "через «Добавить GGUF…». Исходный файл модели не изменён."
+                )
+            if qwen4_model and re.search(r"(?:cudaMalloc failed|out of memory|failed to allocate|allocation failed)", detail, re.IGNORECASE):
+                raise RuntimeError(
+                    "Qwen4 не поместила вычислительную часть модели и KV-кэш в CUDA-память. "
+                    "Закройте приложения, занявшие видеопамять, или уменьшите контекст; "
+                    "n-gram PLE уже читается отдельно и не переключает слои модели на CPU."
                 )
             raise RuntimeError(f"llama.cpp завершился с кодом {result.returncode}:\n{detail}")
         output = result.stdout
