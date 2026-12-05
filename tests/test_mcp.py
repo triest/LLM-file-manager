@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -158,8 +159,68 @@ class MCPFileScopeTests(unittest.TestCase):
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "original\n")
 
 
+class ComputerControlTests(unittest.TestCase):
+    class FakeUser32:
+        def __init__(self): self.events = []
+        def GetSystemMetrics(self, index): return 1920 if index == 0 else 1080
+        def SetCursorPos(self, x, y): self.events.append(("move", x, y)); return 1
+        def mouse_event(self, *args): self.events.append(("mouse", *args))
+        def keybd_event(self, *args): self.events.append(("key", *args))
+
+    def test_mouse_actions_are_bounded_and_use_requested_button(self):
+        user32 = self.FakeUser32()
+        with patch.object(mcp_server, "_windows_desktop", return_value=user32):
+            result = mcp_server._computer_click({"x": 800, "y": 600, "button": "right"})
+            self.assertIn("(800, 600)", result["content"][0]["text"])
+            self.assertIn(("mouse", 0x0008, 0, 0, 0, 0), user32.events)
+            with self.assertRaisesRegex(ValueError, "границ"):
+                mcp_server._computer_click({"x": 1920, "y": 0, "button": "left"})
+
+    def test_keyboard_text_is_unicode_and_keys_are_allowlisted(self):
+        user32 = self.FakeUser32()
+        with patch.object(mcp_server, "_windows_desktop", return_value=user32):
+            mcp_server._computer_type_text({"text": "Яx"})
+            scan_codes = [event[2] for event in user32.events if event[0] == "key" and event[3] & 0x0004]
+            self.assertIn(ord("Я"), scan_codes)
+            self.assertIn(ord("x"), scan_codes)
+            with self.assertRaisesRegex(ValueError, "Управляющие символы"):
+                mcp_server._computer_type_text({"text": "safe\x1b"})
+            mcp_server._computer_press_keys({"keys": ["CTRL", "S"]})
+            self.assertEqual(user32.events[-2][1], mcp_server._KEY_CODES["S"])
+            self.assertEqual(user32.events[-1][1], mcp_server._KEY_CODES["CTRL"])
+            with self.assertRaisesRegex(ValueError, "разрешённых"):
+                mcp_server._computer_press_keys({"keys": ["CTRL", "UNKNOWN"]})
+
+    def test_screenshot_is_encoded_as_mcp_png_content(self):
+        class FakeImage:
+            def save(self, output, format):
+                self_format.append(format)
+                output.write(b"png")
+        self_format = []
+        pil = types.ModuleType("PIL")
+        image_grab = types.ModuleType("PIL.ImageGrab")
+        image_grab.grab = lambda all_screens: FakeImage()
+        pil.ImageGrab = image_grab
+        with patch.object(mcp_server, "_windows_desktop"), patch.dict(sys.modules, {"PIL": pil, "PIL.ImageGrab": image_grab}):
+            result = mcp_server._computer_screenshot()
+        self.assertEqual(self_format, ["PNG"])
+        self.assertEqual(result["content"][0]["type"], "image")
+        self.assertEqual(result["content"][0]["mimeType"], "image/png")
+        self.assertEqual(__import__("base64").b64decode(result["content"][0]["data"]), b"png")
+
+    def test_computer_tools_are_offered_without_selected_file_roots(self):
+        with patch.object(mcp_server, "_roots", return_value=[]), \
+             patch.object(mcp_server, "_computer_click", return_value={"content": []}) as click:
+            mcp_server._dispatch("computer_click", {"x": 10, "y": 20, "button": "left"})
+            click.assert_called_once()
+        names = {tool["name"] for tool in mcp_server.TOOLS}
+        self.assertTrue({"computer_screenshot", "computer_click", "computer_type_text", "computer_press_keys"} <= names)
+
+
 class MCPChatWorkflowTests(unittest.TestCase):
     def test_chat_asks_before_tool_and_returns_tool_result_to_local_model(self):
+        image_bytes = b"local screenshot bytes"
+        image_data = __import__("base64").b64encode(image_bytes).decode("ascii")
         class FakeMCPClient:
             called = []
             def __init__(self, _command): pass
@@ -167,13 +228,16 @@ class MCPChatWorkflowTests(unittest.TestCase):
                 return [{"name": "read", "description": "Read selected data", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}]
             def call_tool(self, name, arguments):
                 self.called.append((name, arguments))
-                return {"content": [{"type": "text", "text": "approved local result"}]}
+                return {"content": [{"type": "text", "text": "approved local result"}, {"type": "image", "data": image_data, "mimeType": "image/png"}]}
             def close(self): pass
 
         class FakeChat:
-            def __init__(self): self.calls = []
+            def __init__(self): self.calls = []; self.seen_images = []
             def __call__(self, _directory, _model, messages, **_kwargs):
                 self.calls.append([dict(message) for message in messages])
+                for message in messages:
+                    for image_path in message.get("_image_paths", []):
+                        self.seen_images.append((image_path, Path(image_path).read_bytes()))
                 if len(self.calls) == 1:
                     return '{"mcp_call":{"server":"local","tool":"read","arguments":{"path":"note.txt"}}}'
                 return "Готово по локальным данным."
@@ -208,6 +272,8 @@ class MCPChatWorkflowTests(unittest.TestCase):
                     approval.assert_called_once()
                     self.assertEqual(FakeMCPClient.called, [("read", {"path": "note.txt"})])
                     self.assertIn("approved local result", fake_chat.calls[1][-1]["content"])
+                    self.assertEqual(fake_chat.seen_images[0][1], image_bytes)
+                    self.assertFalse(Path(fake_chat.seen_images[0][0]).exists(), "temporary MCP screenshot should be removed after the turn")
                     self.assertIn("Готово по локальным данным.", window.chat_history[-1]["content"])
                     self.assertIn("local/read: подтверждён", window.chat_history[-1]["content"])
                 finally:

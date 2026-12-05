@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import difflib
+import base64
+import ctypes
+from io import BytesIO
 import hashlib
 import os
 import shutil
@@ -20,6 +23,7 @@ MAX_EDIT_CHARS = 75_000
 MAX_COMMAND_CHARS = 6_000
 MAX_COMMAND_OUTPUT_CHARS = 40_000
 MAX_COMMAND_TIMEOUT_SECONDS = 300
+MAX_COMPUTER_TEXT_CHARS = 2000
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "$RECYCLE.BIN", "System Volume Information"}
 EDITABLE_EXTS = {".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".py", ".js", ".ts", ".css", ".log", ".ini", ".yaml", ".yml", ".toml", ".sql", ".sh", ".ps1", ".bat", ".cs", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".jsx", ".tsx", ".vue", ".svelte", ".php", ".rb", ".swift", ".kt", ".properties", ".env"}
 
@@ -30,7 +34,103 @@ TOOLS = [
     {"name": "read_text_file", "description": "Прочитать текстовый или исходный файл внутри выбранной папки (до 90 000 символов).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}},
     {"name": "apply_reviewed_text_edit", "description": "Предложить замену существующего текстового или исходного файла. Пользователю будет показан diff; запись возможна только после явного подтверждения, с резервной копией. Удаление недоступно.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "expected_sha256": {"type": "string", "description": "SHA-256 текущей версии, полученный чтением файла."}, "new_text": {"type": "string", "maxLength": 75000}}, "required": ["path", "expected_sha256", "new_text"], "additionalProperties": False}},
     {"name": "run_project_command", "description": "Запустить одну указанную локальную команду в выбранной папке проекта. Используется shell=False; полный cwd, argv и timeout показываются пользователю для подтверждения перед запуском. stdout/stderr возвращаются как недоверенные данные.", "inputSchema": {"type": "object", "properties": {"cwd": {"type": "string"}, "argv": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4096}, "minItems": 1, "maxItems": 64}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300}}, "required": ["cwd", "argv", "timeout_seconds"], "additionalProperties": False}},
+    {"name": "computer_screenshot", "description": "Сделать снимок главного экрана Windows. Показывается пользователю в подтверждении; изображение передаётся только локальной модели в этом чате.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "computer_click", "description": "Нажать левую или правую кнопку мыши в указанной экранной точке Windows. Координаты и кнопка показываются пользователю до действия.", "inputSchema": {"type": "object", "properties": {"x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0}, "button": {"type": "string", "enum": ["left", "right"]}}, "required": ["x", "y", "button"], "additionalProperties": False}},
+    {"name": "computer_type_text", "description": "Ввести указанный текст в активное окно Windows через клавиатуру (до 2 000 символов). Точный текст показывается пользователю перед действием.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 2000}}, "required": ["text"], "additionalProperties": False}},
+    {"name": "computer_press_keys", "description": "Нажать одну клавишу или сочетание до четырёх разрешённых клавиш Windows. Сочетание показывается пользователю перед действием.", "inputSchema": {"type": "object", "properties": {"keys": {"type": "array", "items": {"type": "string", "enum": ["CTRL", "ALT", "SHIFT", "WIN", "ENTER", "TAB", "ESC", "SPACE", "BACKSPACE", "DELETE", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "END", "PAGEUP", "PAGEDOWN", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", *list("ABCDEFGHIJKLMNOPQRSTUVWXYZ")]}, "minItems": 1, "maxItems": 4}}, "required": ["keys"], "additionalProperties": False}},
 ]
+
+_KEY_CODES = {
+    "CTRL": 0x11, "ALT": 0x12, "SHIFT": 0x10, "WIN": 0x5B,
+    "ENTER": 0x0D, "TAB": 0x09, "ESC": 0x1B, "SPACE": 0x20,
+    "BACKSPACE": 0x08, "DELETE": 0x2E, "UP": 0x26, "DOWN": 0x28,
+    "LEFT": 0x25, "RIGHT": 0x27, "HOME": 0x24, "END": 0x23,
+    "PAGEUP": 0x21, "PAGEDOWN": 0x22,
+    **{f"F{i}": 0x70 + i - 1 for i in range(1, 13)},
+    **{letter: ord(letter) for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"},
+}
+
+
+def _windows_desktop():
+    if os.name != "nt":
+        raise RuntimeError("Управление экраном доступно только в Windows")
+    return ctypes.windll.user32
+
+
+def _computer_screenshot():
+    _windows_desktop()
+    try:
+        from PIL import ImageGrab
+    except ImportError as exc:
+        raise RuntimeError("Для снимка экрана установите Pillow: python -m pip install Pillow") from exc
+    image = ImageGrab.grab(all_screens=False)
+    output = BytesIO()
+    image.save(output, format="PNG")
+    return {"content": [{"type": "image", "data": base64.b64encode(output.getvalue()).decode("ascii"), "mimeType": "image/png"}]}
+
+
+def _computer_click(args):
+    user32 = _windows_desktop()
+    x, y = args.get("x"), args.get("y")
+    if type(x) is not int or type(y) is not int:
+        raise ValueError("Координаты мыши должны быть целыми числами")
+    width, height = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError(f"Точка находится за границами основного экрана ({width}×{height})")
+    button = args.get("button")
+    flags = {"left": (0x0002, 0x0004), "right": (0x0008, 0x0010)}.get(button)
+    if flags is None:
+        raise ValueError("Кнопка мыши должна быть left или right")
+    if not user32.SetCursorPos(x, y):
+        raise RuntimeError("Windows не переместила указатель мыши")
+    user32.mouse_event(flags[0], 0, 0, 0, 0)
+    user32.mouse_event(flags[1], 0, 0, 0, 0)
+    return {"content": [{"type": "text", "text": f"Нажата кнопка {button} в точке ({x}, {y}). Сделайте снимок экрана, чтобы проверить результат."}]}
+
+
+def _computer_type_text(args):
+    user32 = _windows_desktop()
+    value = args.get("text")
+    if isinstance(value, str):
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+    if not isinstance(value, str) or len(value) > MAX_COMPUTER_TEXT_CHARS or "\0" in value:
+        raise ValueError(f"Текст должен содержать не более {MAX_COMPUTER_TEXT_CHARS} символов и не содержать NUL")
+    if any(ord(char) < 32 and char not in "\n\t" for char in value):
+        raise ValueError("Управляющие символы клавиатуры не поддерживаются; оставьте только переносы строк и табуляцию")
+    for char in value:
+        if char == "\n":
+            user32.keybd_event(_KEY_CODES["ENTER"], 0, 0, 0)
+            user32.keybd_event(_KEY_CODES["ENTER"], 0, 0x0002, 0)
+            continue
+        if char == "\t":
+            user32.keybd_event(_KEY_CODES["TAB"], 0, 0, 0)
+            user32.keybd_event(_KEY_CODES["TAB"], 0, 0x0002, 0)
+            continue
+        encoded = char.encode("utf-16-le", errors="surrogatepass")
+        for offset in range(0, len(encoded), 2):
+            scan = int.from_bytes(encoded[offset:offset + 2], "little")
+            user32.keybd_event(0, scan, 0x0004, 0)
+            user32.keybd_event(0, scan, 0x0004 | 0x0002, 0)
+    return {"content": [{"type": "text", "text": f"В активное окно введено {len(value)} символов."}]}
+
+
+def _computer_press_keys(args):
+    user32 = _windows_desktop()
+    keys = args.get("keys")
+    if not isinstance(keys, list) or not 1 <= len(keys) <= 4 or any(not isinstance(key, str) or key not in _KEY_CODES for key in keys):
+        raise ValueError("Укажите сочетание из 1–4 разрешённых клавиш")
+    if len(set(keys)) != len(keys):
+        raise ValueError("Одна клавиша не может повторяться в сочетании")
+    pressed = []
+    try:
+        for key in keys:
+            code = _KEY_CODES[key]
+            user32.keybd_event(code, 0, 0, 0)
+            pressed.append(code)
+    finally:
+        for code in reversed(pressed):
+            user32.keybd_event(code, 0, 0x0002, 0)
+    return {"content": [{"type": "text", "text": "Нажато сочетание: " + "+".join(keys)}]}
 
 
 def _roots():
@@ -147,6 +247,14 @@ def _run_project_command(args: dict, roots: list[Path]):
 
 def _dispatch(name: str, args: dict):
     roots = _roots()
+    if name == "computer_screenshot":
+        return _computer_screenshot()
+    if name == "computer_click":
+        return _computer_click(args)
+    if name == "computer_type_text":
+        return _computer_type_text(args)
+    if name == "computer_press_keys":
+        return _computer_press_keys(args)
     if name == "list_allowed_folders":
         return {"content": [{"type": "text", "text": "\n".join(map(str, roots)) or "Папки не выбраны."}]}
     if not roots:
