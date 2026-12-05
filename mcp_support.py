@@ -126,7 +126,14 @@ class MCPStdioClient:
             if response.get("error"):
                 error = response["error"]
                 raise MCPError(str(error.get("message", "Ошибка MCP")), error.get("code"))
-            return response.get("result", {})
+            result = response.get("result", {})
+            if self.modern and isinstance(result, dict):
+                result_type = result.get("resultType")
+                if result_type is None:
+                    raise MCPError("Современный MCP-сервер вернул ответ без обязательного resultType")
+                if result_type != "complete":
+                    raise MCPError(f"Тип ответа MCP не поддерживается: {result_type}")
+            return result
         finally:
             with self._pending_lock:
                 self._pending.pop(request_id, None)
@@ -215,13 +222,14 @@ def serve_stdio(dispatch: Callable[[str, dict], Any], tools: list[dict], *, name
                 error = {"code": -32002, "message": "Сначала вызовите initialize"}
             elif method == "tools/list":
                 if params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == modern_version:
-                    result = {"tools": tools, "ttlMs": 3_600_000, "cacheScope": "public", "_meta": {"io.modelcontextprotocol/serverInfo": server_info}}
+                    result = {"tools": tools, "resultType": "complete", "ttlMs": 3_600_000, "cacheScope": "public", "_meta": {"io.modelcontextprotocol/serverInfo": server_info}}
                 else:
                     result = {"tools": tools}
             elif method == "tools/call":
                 result = dispatch(str(params.get("name", "")), params.get("arguments") or {})
                 if params.get("_meta", {}).get("io.modelcontextprotocol/protocolVersion") == modern_version and isinstance(result, dict):
                     result.setdefault("_meta", {"io.modelcontextprotocol/serverInfo": server_info})
+                    result["resultType"] = "complete"
             else:
                 error = {"code": -32601, "message": "Метод MCP не поддерживается"}
             if request_id is not None:

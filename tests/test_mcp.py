@@ -22,11 +22,33 @@ class MCPTransportTests(unittest.TestCase):
         try:
             self.assertTrue(client.modern)
             self.assertEqual(client.protocol_version, "2026-07-28")
+            discovered = client.request("server/discover")
+            self.assertEqual(discovered["resultType"], "complete")
             tools = client.list_tools()
+            listed = client.request("tools/list")
+            self.assertEqual(listed["resultType"], "complete")
+            self.assertEqual(listed["cacheScope"], "public")
             self.assertEqual(tools[0]["name"], "echo")
             self.assertIn("по-русски", tools[0]["description"])
             result = client.call_tool("echo", {"value": "local"})
+            self.assertEqual(result["resultType"], "complete")
             self.assertEqual(result["content"][0]["text"], "echo:local")
+        finally:
+            client.close()
+
+    def test_modern_client_rejects_missing_result_type(self):
+        script = r'''import json,sys
+for line in sys.stdin:
+ m=json.loads(line); method=m.get("method"); rid=m.get("id")
+ if method=="server/discover": result={"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":1000,"cacheScope":"public"}
+ elif method=="tools/list": result={"tools":[],"ttlMs":1000,"cacheScope":"public"}
+ else: continue
+ print(json.dumps({"jsonrpc":"2.0","id":rid,"result":result}),flush=True)
+'''
+        client = MCPStdioClient([sys.executable, "-u", "-c", script], timeout=5)
+        try:
+            with self.assertRaisesRegex(Exception, "без обязательного resultType"):
+                client.list_tools()
         finally:
             client.close()
 
