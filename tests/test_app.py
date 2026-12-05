@@ -72,12 +72,18 @@ class TextAndSearchTests(unittest.TestCase):
             root = Path(directory)
             first = root / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
             second = root / "Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf"
+            browser_stub = root / "gemma4-Q4_K_M.browser.part.gguf"
+            incomplete = root / "unfinished.gguf.part"
             first.write_bytes(b"first shard")
             second.write_bytes(b"second shard")
+            browser_stub.write_bytes(b"partial")
+            incomplete.write_bytes(b"partial")
             with patch.object(app, "lmstudio_model_dir", return_value=None):
                 found = app.discover_model_files(root)
             self.assertEqual(found, {"Qwen4-35B-A3B-UD-IQ3_XXS": first.resolve()})
             self.assertEqual(app.discover_model_files(second), {})
+            self.assertIsNone(app.gguf_model_entry(browser_stub))
+            self.assertIsNone(app.gguf_model_entry(incomplete))
 
     def test_model_discovery_includes_lmstudio_download_folder(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -287,6 +293,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(args[args.index("-ot") + 1], "per_layer_token_embd=CPU")
         self.assertEqual(args[args.index("--load-mode") + 1], "mmap")
         self.assertEqual(args[args.index("--lazy-mode") + 1], "on")
+        self.assertNotIn("--rope-scaling", args)
+        self.assertIn("rope_scaling=native", "\n".join(logs))
+
+    def test_gemma4_uses_jinja_template_and_native_rope(self):
+        answer, commands, logs = self._run_fake_runtime(model_name="gemma4-12b-coder-Q4_K_M")
+        args = commands[0]
+        self.assertEqual(answer, "Проверочный ответ")
+        self.assertIn("--jinja", args)
         self.assertNotIn("--rope-scaling", args)
         self.assertIn("rope_scaling=native", "\n".join(logs))
 

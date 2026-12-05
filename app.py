@@ -153,6 +153,7 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
 def gguf_model_entry(model_path: str | Path):
     """Return the display label and first shard path for a GGUF model file."""
     path = Path(model_path).expanduser()
+    if path.name.casefold().endswith((".part.gguf", ".gguf.part")): return None
     shard = re.search(r"-([0-9]{5})-of-([0-9]{5})$", path.stem, re.IGNORECASE)
     if shard:
         if shard.group(1) != "00001": return None
@@ -192,6 +193,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         raise RuntimeError("Встроенный движок диалоговых шаблонов устанавливается автоматически. Подождите минуту и повторите запрос.")
     model_path = resolve_model_path(models_dir, model)
     qwen4_model = "qwen4" in (model + " " + model_path.stem).casefold()
+    gemma4_model = "gemma4" in (model + " " + model_path.stem).casefold()
     if any(message.get("_image_paths") for message in messages):
         raise ValueError("Для вложенных изображений выберите модель и формат, поддерживаемые встроенным GGUF-движком.")
     compacted_messages, original_chars, sent_chars = compact_chat_messages(messages)
@@ -203,7 +205,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         log_event(f"CUDA_DEVICE_ERROR model={model!r} exit={device_check.returncode} detail={detail!r}")
         raise RuntimeError("CUDA-видеокарта не обнаружена встроенным движком. Проверьте драйвер NVIDIA и журнал приложения.\n" + detail)
     cuda_device = cuda_match.group(1)
-    rope_config = "native" if qwen4_model else f"yarn scale=2 orig_ctx={CUDA_ORIGINAL_CONTEXT_TOKENS}"
+    rope_config = "native" if qwen4_model or gemma4_model else f"yarn scale=2 orig_ctx={CUDA_ORIGINAL_CONTEXT_TOKENS}"
     log_event(f"CUDA_DEVICE_SELECTED name={cuda_device} devices={device_check.stdout.strip()!r} gpu_layers=all context_tokens={CUDA_CONTEXT_TOKENS} kv_cache=q4_0 rope_scaling={rope_config}")
     system = next((str(item.get("content", "")) for item in compacted_messages if item.get("role") == "system"), "Отвечай на языке пользователя.")
     turns = [item for item in compacted_messages if item.get("role") != "system"]
@@ -227,6 +229,10 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                 # compute layers on CUDA while lazily reading this large tensor
                 # from the model files through the CPU buffer.
                 command.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"])
+            elif gemma4_model:
+                # Gemma 4 uses a Jinja chat template; its GGUF metadata provides
+                # the native RoPE settings, so do not apply the generic YaRN override.
+                command.append("--jinja")
             else:
                 command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(CUDA_ORIGINAL_CONTEXT_TOKENS)])
             command.extend(["-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
