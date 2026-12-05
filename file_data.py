@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import tempfile
 import zipfile
+import difflib
 from pathlib import Path
 from datetime import datetime
 from html.parser import HTMLParser
@@ -414,19 +415,48 @@ class Index:
     def find_relevant(self, terms: list[str], limit=10, roots=None):
         if not terms: return []
         terms = list(dict.fromkeys(search_word_stem(term) for term in terms))[:12]
+        # Match any query term; rank the results by how many terms and where they match.
         clauses = " OR ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(terms))
         args = [value for term in terms for value in (f"%{term}%", f"%{term}%", f"%{term}%")]
         root_sql, root_args = self._root_scope_sql(roots)
         with self.lock:
-            rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE ({clauses})" + root_sql + " LIMIT 2000", (*args, *root_args)).fetchall()
+            rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE ({clauses})" + root_sql + " LIMIT 10000", (*args, *root_args)).fetchall()
         ranked = []
         for row in rows:
             path, name, ext, size, mtime, body = row
             filename = search_fold(name); full_path = search_fold(path); content = search_fold(body)
-            score = sum((5 if term in filename else 0) + (2 if term in full_path else 0) + (1 if term in content else 0) for term in terms)
+            score = 0
+            for term in terms:
+                if term in filename: score += 12
+                elif term in full_path: score += 5
+                elif term in content: score += 2
+                else:
+                    # Small edit-distance tolerance helps with typos such as мотопохожу.
+                    tokens = re.findall(r"[\w.-]+", filename + " " + content[:20000], flags=re.UNICODE)
+                    if any(len(token) >= 5 and difflib.SequenceMatcher(None, term, token).ratio() >= 0.78 for token in tokens):
+                        score += 1
             if score: ranked.append((score, mtime, row))
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [item[2] for item in ranked[:limit]]
+
+    def semantic_candidates(self, terms: list[str], limit=60, roots=None):
+        """Return a bounded lexical candidate pool for a local model to understand and rank."""
+        root_sql, root_args = self._root_scope_sql(roots)
+        terms = list(dict.fromkeys(search_word_stem(term) for term in (terms or [])))[:12]
+        with self.lock:
+            if terms:
+                clauses = " OR ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(terms))
+                args = [value for term in terms for value in (f"%{term}%", f"%{term}%", f"%{term}%")]
+                rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE ({clauses})" + root_sql + " ORDER BY mtime DESC LIMIT ?", (*args, *root_args, limit)).fetchall()
+            else:
+                rows = []
+            # Semantic descriptions often use different vocabulary from the user's query.
+            # Fill the bounded pool with recent indexed documents from the same selected roots.
+            if len(rows) < limit:
+                seen = {row[0] for row in rows}
+                extra = self.db.execute("SELECT path,name,ext,size,mtime,body FROM files WHERE 1=1" + root_sql + " ORDER BY mtime DESC LIMIT ?", (*root_args, limit * 4)).fetchall()
+                rows.extend(row for row in extra if row[0] not in seen and len(rows) < limit)
+        return rows
 
     def counts(self, roots=None):
         root_sql, root_args = self._root_scope_sql(roots)
