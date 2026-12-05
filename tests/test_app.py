@@ -934,6 +934,33 @@ class TkWorkflowTests(unittest.TestCase):
                     self.assertEqual(len(backups), 1)
                     self.assertEqual(backups[0].read_text(encoding="utf-8"), "before")
                     self.assertTrue(fake_preview.destroyed)
+
+                    save_target = Path(temp.name) / "saved-answer.md"
+                    save_target.write_text("existing content", encoding="utf-8")
+                    window.last_assistant_answer = "model answer"
+                    with patch.object(app.filedialog, "asksaveasfilename", return_value=str(save_target)), \
+                         patch.object(app.messagebox, "askyesno", return_value=True), \
+                         patch.object(app.messagebox, "showinfo") as show_saved:
+                        window.save_chat_answer()
+                    answer_backups = list(Path(temp.name).glob("saved-answer.md.backup-*"))
+                    self.assertEqual(save_target.read_text(encoding="utf-8"), "model answer")
+                    self.assertEqual(len(answer_backups), 1)
+                    self.assertEqual(answer_backups[0].read_text(encoding="utf-8"), "existing content")
+                    self.assertIn(str(answer_backups[0]), show_saved.call_args.args[1])
+
+                    save_target.write_text("keep this", encoding="utf-8")
+                    with patch.object(app.filedialog, "asksaveasfilename", return_value=str(save_target)), \
+                         patch.object(app.messagebox, "askyesno", return_value=False):
+                        window.save_chat_answer()
+                    self.assertEqual(save_target.read_text(encoding="utf-8"), "keep this")
+
+                    with patch.object(app.filedialog, "asksaveasfilename", return_value=str(save_target)), \
+                         patch.object(app.messagebox, "askyesno", return_value=True), \
+                         patch.object(app.shutil, "copy2", side_effect=OSError("backup failed")), \
+                         patch.object(app.messagebox, "showerror") as backup_error:
+                        window.save_chat_answer()
+                    self.assertEqual(save_target.read_text(encoding="utf-8"), "keep this")
+                    self.assertIn("исходный файл не изменён", backup_error.call_args.args[1])
                 finally:
                     window.index.db.close()
                     window.destroy()

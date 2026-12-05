@@ -2852,12 +2852,24 @@ class App(tk.Tk):
                                             defaultextension=".md", filetypes=[("Markdown", "*.md"), ("Текст", "*.txt"), ("Все файлы", "*.*")])
         if not path: return
         target = Path(path)
-        if target.exists() and not messagebox.askyesno("Подтвердить замену", f"Файл уже существует:\n{target}\n\nЗаменить его содержимое?"):
-            return
+        backup = None
+        if target.exists():
+            if not messagebox.askyesno("Подтвердить замену", f"Файл уже существует:\n{target}\n\nЗаменить его содержимое?"):
+                return
+            backup = target.with_name(target.name + ".backup-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+            try: shutil.copy2(target, backup)
+            except OSError as e:
+                messagebox.showerror(APP_NAME, f"Не удалось создать резервную копию; исходный файл не изменён:\n{target}\n\n{e}")
+                return
         try:
             target.write_text(self.last_assistant_answer, encoding="utf-8")
-            messagebox.showinfo(APP_NAME, f"Ответ сохранён:\n{target}")
-        except OSError as e: messagebox.showerror(APP_NAME, f"Не удалось сохранить файл:\n{e}")
+            saved_message = f"Ответ сохранён:\n{target}"
+            if backup: saved_message += f"\nРезервная копия:\n{backup}"
+            messagebox.showinfo(APP_NAME, saved_message)
+        except OSError as e:
+            detail = f"Не удалось сохранить файл:\n{e}"
+            if backup: detail += f"\nРезервная копия исходника:\n{backup}"
+            messagebox.showerror(APP_NAME, detail)
 
     def prepare_edit(self):
         if self.chat_busy: return
