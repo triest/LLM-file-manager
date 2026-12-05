@@ -102,6 +102,22 @@ class MCPFileScopeTests(unittest.TestCase):
         self.assertIn("SHA256:", text)
         self.assertIn("original", text)
 
+    def test_search_files_returns_only_selected_roots(self):
+        sibling = Path(self.temp.name) / "allowed-archive"
+        sibling.mkdir()
+        (self.root / "mototour-plan.txt").write_text("selected result", encoding="utf-8")
+        (sibling / "mototour-private.txt").write_text("unselected result", encoding="utf-8")
+        index = file_data.Index(self.data_dir / "files.sqlite3")
+        try:
+            index.scan([str(self.root), str(sibling)], lambda _message: None)
+        finally:
+            index.db.close()
+
+        text = mcp_server._dispatch("search_files", {"query": "mototour", "limit": 20})["content"][0]["text"]
+        self.assertIn(str((self.root / "mototour-plan.txt").resolve()), text)
+        self.assertNotIn(str((sibling / "mototour-private.txt").resolve()), text)
+        self.assertNotIn("unselected result", text)
+
     def test_project_command_is_scoped_shell_free_and_reports_exit(self):
         from subprocess import CompletedProcess
         args = {"cwd": str(self.root), "argv": ["python.exe", "-m", "unittest"], "timeout_seconds": 45}
