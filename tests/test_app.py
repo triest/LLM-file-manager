@@ -227,6 +227,7 @@ class ContextTests(unittest.TestCase):
         final, reasoning = app.split_model_reasoning("Answer: 42")
         self.assertEqual(final, "42")
         self.assertEqual(reasoning, "")
+        self.assertEqual(app.split_model_reasoning("<channel|>BLUE7"), ("BLUE7", ""))
         qwen4 = ("The user asks to respond exactly READY. The system prompt says don't restate the request. "
                  "So answer: READY. The user asked for READY. So answer: READY.READY")
         final, reasoning = app.split_model_reasoning(qwen4)

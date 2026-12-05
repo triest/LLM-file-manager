@@ -420,6 +420,8 @@ def compact_chat_messages(messages: list[dict], max_chars=MAX_REQUEST_CHARS):
 def split_model_reasoning(answer: str) -> tuple[str, str]:
     """Separate common reasoning markers and explicit final-answer headings."""
     text = str(answer or "").replace("[end of text]", "").strip()
+    # A few Gemma 4 GGUF templates leak this channel token as plain text.
+    text = re.sub(r"<\|?channel\|?>", "", text, flags=re.IGNORECASE).strip()
     reasoning = []
     # DeepSeek R1 commonly ends its reasoning with this literal marker.
     marker = re.search(r"\[\s*end\s+thinking\s*\]", text, re.IGNORECASE)
