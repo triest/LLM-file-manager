@@ -686,6 +686,43 @@ class CursorEditorTests(unittest.TestCase):
                         handler.close()
                 app._APP_LOGGER = None
 
+    def test_application_shutdown_closes_active_mcp_clients(self):
+        with tempfile.TemporaryDirectory() as directory:
+            appdata = Path(directory) / "appdata"
+            appdata.mkdir()
+            original_handlers = list(logging.getLogger("local_file_manager").handlers)
+            app._APP_LOGGER = None
+
+            class FakeMCPClient:
+                closed = False
+
+                def close(self):
+                    self.closed = True
+
+            client = FakeMCPClient()
+            try:
+                with patch.object(app, "app_data", return_value=appdata), \
+                     patch.object(file_data, "app_data", return_value=appdata), \
+                     patch.object(app, "discover_model_files", return_value={}), \
+                     patch.object(app.App, "_ensure_runtime", lambda _self: None), \
+                     patch.object(app, "stop_local_inference") as stop_inference:
+                    window = app.App()
+                    window.withdraw()
+                    window._active_mcp_clients.add(client)
+                    window._close_app()
+                    self.assertTrue(client.closed)
+                    self.assertTrue(window._closing)
+                    stop_inference.assert_called_once_with()
+                    with self.assertRaisesRegex(app.sqlite3.ProgrammingError, "closed"):
+                        window.index.db.execute("SELECT 1")
+            finally:
+                logger = logging.getLogger("local_file_manager")
+                for handler in list(logger.handlers):
+                    if handler not in original_handlers:
+                        logger.removeHandler(handler)
+                        handler.close()
+                app._APP_LOGGER = None
+
 
 if __name__ == "__main__":
     unittest.main()

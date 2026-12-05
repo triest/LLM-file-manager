@@ -1767,6 +1767,7 @@ class App(tk.Tk):
             mcp_clients = list(self._active_mcp_clients)
             self._active_mcp_clients.clear()
         for client in mcp_clients: client.close()
+        self.index.db.close()
         log_event("APPLICATION_SHUTDOWN CUDA_QUEUE_CLEARED")
         self.destroy()
     def refresh_cursor_files(self):
