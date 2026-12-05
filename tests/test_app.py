@@ -345,7 +345,7 @@ class TkWorkflowTests(unittest.TestCase):
                 window = app.App()
                 try:
                     window.withdraw()
-                    self.assertEqual(len(window.main_notebook.tabs()), 3)
+                    self.assertEqual(len(window.main_notebook.tabs()), 4)
                     window.new_chat()
 
                     for tab, message, mode in ((window.chat_tab, "chat flow", "Обычный чат"),

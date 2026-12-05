@@ -38,11 +38,13 @@
 - **Startup and persistence:** `file_data.app_data`, `read_config`, `write_config`, `App.__init__`, `App._build`, and `CreateShortcut.ps1`.
 - **Text extraction and index:** `file_data.clean_html`, `xml_text`, `extract_text`, `Index.scan`, `Index.search`, `Index.find_relevant`, `Index.refresh_path`, and `Index.relocate`.
 - **Model catalog and inference:** `discover_model_files`, `resolve_model_path`, `install_inference_runtime`, `runtime_environment`, `local_chat`, `compact_chat_messages`, `split_model_reasoning`, and `stop_local_inference`.
+- **Local MCP:** `mcp_support.MCPStdioClient` and `serve_stdio` implement stdio transport; `mcp_server._dispatch` exposes scoped file tools; `App._build_mcp_tab`, `_run_chat`, and `_close_app` manage server configuration, per-call approval, and process shutdown.
 - **Reviewed document changes:** `read_editable_text`, `docx_paragraphs`, `write_docx_edits`, `excel_workbook_text`, `validate_excel_operations`, and `write_excel_operations`; UI entry points include `App.prepare_edit`, `App._show_edit_preview`, `App._save_edit_copy`, and `App._replace_with_backup`.
 - **Files and Search:** `App.add_folder`, `App.remove_folder`, `App.scan`, `App._refresh_results`, `App.ask_ai`, and `App.organize_ai`.
 - **Chat surfaces:** `App.new_chat`, `App._activate_chat`, `App._chat_messages`, `App.send_chat`, `App._run_chat`, `App._chat_done`, and `App._chat_error`; Files, Chat, and Cursor use the same chat state.
 - **Cursor editor:** `App.open_cursor_file`, `App.save_cursor_file`, `App.close_cursor_editor`, `App.search_cursor_projects`, `App.go_to_symbol`, `App.find_cursor_usages`, and `App.suggest_cursor_completion`.
 - **Regression checks:** `tests/test_app.py` exercises local search, context and keyboard-layout behavior, model catalog lookup, CUDA command construction, private logging, all three chat send surfaces, attachment limits, and temporary text/DOCX/Excel edit workflows.
+- MCP checks should cover modern discovery and legacy handshake, tool-call approval, selected-root path boundaries, source-change detection, backup creation, and app shutdown of server processes.
 
 ## Change delivery
 
