@@ -231,6 +231,10 @@ class ContextTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "безопасного лимита"):
             app.compact_chat_messages([{"role": "user", "content": current}], max_chars=20)
 
+    def test_extract_json_object_accepts_model_preface_and_markdown_fence(self):
+        value = app.extract_json_object('Вызову инструмент по вашему запросу:\n```json\n{"mcp_call":{"server":"local","tool":"read_text_file","arguments":{"path":"README.md"}}}\n```')
+        self.assertEqual(value, {"mcp_call": {"server": "local", "tool": "read_text_file", "arguments": {"path": "README.md"}}})
+
     def test_reasoning_markers_are_separated_from_final_answer(self):
         final, reasoning = app.split_model_reasoning("размышление [End thinking] готовый ответ")
         self.assertEqual(reasoning, "размышление")

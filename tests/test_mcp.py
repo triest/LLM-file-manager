@@ -302,7 +302,8 @@ class MCPChatWorkflowTests(unittest.TestCase):
             def __call__(self, _directory, _model, messages, **_kwargs):
                 self.calls.append([dict(message) for message in messages])
                 if len(self.calls) == 1:
-                    return json.dumps({"mcp_call": {"server": "Встроенное управление компьютером", "tool": "computer_press_keys", "arguments": {"keys": ["CTRL", "L"]}}}, ensure_ascii=False)
+                    call = json.dumps({"mcp_call": {"server": "Встроенное управление компьютером", "tool": "computer_press_keys", "arguments": {"keys": ["CTRL", "L"]}}}, ensure_ascii=False)
+                    return "Проверю адресную строку:\n```json\n" + call + "\n```"
                 return "Готово."
 
         with tempfile.TemporaryDirectory() as directory:

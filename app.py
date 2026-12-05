@@ -2819,7 +2819,10 @@ class App(tk.Tk):
                     if not answer: raise ValueError("Модель вернула пустой ответ")
                     if not tool_catalog: break
                     final, _reasoning = split_model_reasoning(answer)
-                    try: candidate = json.loads(final.strip())
+                    # Local models often wrap a valid tool object in a short preface
+                    # or a markdown code fence. Extract one complete JSON object, then
+                    # keep the strict top-level mcp_call shape check below.
+                    try: candidate = extract_json_object(final.strip())
                     except (ValueError, TypeError): break
                     call = candidate.get("mcp_call") if isinstance(candidate, dict) and set(candidate) == {"mcp_call"} else None
                     if not isinstance(call, dict): break
