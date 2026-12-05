@@ -103,6 +103,22 @@ def local_drive_roots(kernel32=None) -> list[str]:
             roots.append(root)
     return roots
 
+def prioritize_scan_folders(folders: list[str], priority_folder: str | None) -> list[str]:
+    """Scan the current working folder first when it is covered by selected roots."""
+    ordered = list(folders)
+    if not priority_folder:
+        return ordered
+    try:
+        priority = Path(priority_folder).expanduser().resolve()
+        if not priority.is_dir() or not Index.path_is_within_roots(priority, ordered):
+            return ordered
+        key = os.path.normcase(str(priority))
+        if any(os.path.normcase(str(Path(root).expanduser().resolve())) == key for root in ordered):
+            return ordered
+        return [str(priority), *ordered]
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return ordered
+
 def stop_local_inference():
     """Stop active CUDA work and prevent queued requests from starting during shutdown."""
     global _INFERENCE_PROCESS
@@ -2127,11 +2143,14 @@ class App(tk.Tk):
             messagebox.showinfo(APP_NAME, "Сначала добавьте папку, которую нужно индексировать."); return
         self.scan_cancel_event = threading.Event()
         cancel_event = self.scan_cancel_event
+        folders = prioritize_scan_folders(
+            list(self.config_data["folders"]), self.config_data.get("chat_working_dir")
+        )
         self.status.set("Сканирование запущено…")
         if self.scan_button is not None: self.scan_button.configure(text="Остановить")
         def run_scan():
             try:
-                self.index.scan(list(self.config_data["folders"]), lambda message: self.events.put(("scan_progress", message)), cancel_event)
+                self.index.scan(folders, lambda message: self.events.put(("scan_progress", message)), cancel_event)
             except Exception as error:
                 self.events.put(("scan_progress", f"Ошибка сканирования: {error}"))
             finally:

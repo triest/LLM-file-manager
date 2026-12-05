@@ -34,6 +34,16 @@ class TextAndSearchTests(unittest.TestCase):
             def GetDriveTypeW(self, root): return {"C:\\": 3, "D:\\": 4, "E:\\": 2}[root]
         self.assertEqual(app.local_drive_roots(FakeKernel32()), ["C:\\", "E:\\"])
 
+    def test_scan_prioritizes_working_folder_inside_selected_drive_without_dropping_drive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "drive"; root.mkdir()
+            working = root / "Dropbox"; working.mkdir()
+            other = Path(directory) / "other"; other.mkdir()
+            roots = [str(root), str(other)]
+            ordered = app.prioritize_scan_folders(roots, str(working))
+            self.assertEqual(ordered, [str(working.resolve()), *roots])
+            self.assertEqual(app.prioritize_scan_folders(roots, str(other)), roots)
+
     def test_index_search_and_relevant_results_are_limited_to_selected_roots(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
@@ -718,6 +728,9 @@ class TkWorkflowTests(unittest.TestCase):
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
                     scan_started = threading.Event()
+                    priority_folder = Path(temp.name) / "Dropbox"
+                    priority_folder.mkdir()
+                    window.config_data["chat_working_dir"] = str(priority_folder)
                     def blocked_scan(_folders, progress, cancel_event):
                         scan_started.set()
                         cancel_event.wait(2)
@@ -726,6 +739,7 @@ class TkWorkflowTests(unittest.TestCase):
                     with patch.object(window.index, "scan", side_effect=blocked_scan) as scan_mock:
                         window.scan()
                         self.assertTrue(scan_started.wait(1))
+                        self.assertEqual(scan_mock.call_args.args[0][0], str(priority_folder.resolve()))
                         self.assertEqual(window.scan_button.label, "Остановить")
                         window.scan()
                         self.assertTrue(window.scan_cancel_event.is_set())
