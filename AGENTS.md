@@ -63,4 +63,4 @@
 
 ## Outstanding work
 
-- GGUF context and RoPE metadata now set the per-model context up to the configured 65,536-token cap. Still verify long-file requests on each available model family and refine the actionable overflow message if real model responses expose a mismatch.
+- GGUF context and RoPE metadata now set the per-model context up to the configured 65,536-token cap; the UI also lets users choose smaller shared context caps for limited VRAM. Long synthetic-file requests have been exercised on every GGUF family currently installed on this PC. Repeat that check when a new family/model is added, and keep model-quality limits documented because runtime success does not prove exact instruction following.

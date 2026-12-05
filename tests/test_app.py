@@ -289,7 +289,7 @@ class DocumentEditTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False, error_sink=None):
+    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False, error_sink=None, context_tokens=65_536):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         model_path = Path(temp.name) / (model_name + ".gguf")
@@ -329,6 +329,7 @@ class RuntimeTests(unittest.TestCase):
              patch.object(app, "runtime_multimodal_executable", return_value=multimodal_path), \
              patch.object(app, "resolve_multimodal_projector", return_value=projector_path), \
              patch.object(app, "resolve_model_path", return_value=model_path), \
+             patch.object(app, "read_config", return_value={"context_tokens": context_tokens}), \
              patch.object(app, "app_data", return_value=Path(temp.name) / "appdata"), \
              patch.object(app, "runtime_environment", return_value={}), \
              patch.object(app.subprocess, "run", return_value=run_result), \
@@ -353,6 +354,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(args[args.index("-ctk") + 1], "q4_0")
         self.assertEqual(args[args.index("-ctv") + 1], "q4_0")
         self.assertEqual(args[args.index("-fa") + 1], "on")
+
+    def test_selected_model_context_caps_native_context_and_keeps_cuda(self):
+        with patch.object(app, "read_gguf_metadata", return_value={"architecture": "qwen3moe", "context_length": 262_144}):
+            answer, commands, logs = self._run_fake_runtime(model_name="Qwen3-Coder-30B-A3B-Q3_K_M", context_tokens=16_384)
+        args = commands[0]
+        self.assertEqual(answer, "Проверочный ответ")
+        self.assertEqual(args[args.index("-c") + 1], "16384")
+        self.assertEqual(args[args.index("-dev") + 1], "CUDA0")
+        self.assertEqual(args[args.index("-ngl") + 1], "999")
+        self.assertNotIn("--rope-scaling", args)
+        self.assertIn("context_tokens=16384", "\n".join(logs))
+
+    def test_invalid_context_setting_uses_default_cap(self):
+        self.assertEqual(app.selected_context_limit({"context_tokens": 12_345}), app.CUDA_CONTEXT_TOKENS)
+        self.assertEqual(app.selected_context_limit({"context_tokens": "8192"}), 8_192)
+        self.assertEqual(app.selected_context_limit({}), app.CUDA_CONTEXT_TOKENS)
 
     def test_qwen4_keeps_compute_layers_on_cuda_and_streams_ple_from_cpu_buffer(self):
         answer, commands, logs = self._run_fake_runtime(model_name="Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3")
@@ -497,6 +514,13 @@ class TkWorkflowTests(unittest.TestCase):
                 try:
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
+                    self.assertEqual(window.context_var.get(), "65 536")
+                    window.context_var.set("16 384")
+                    window._context_changed()
+                    self.assertEqual(window.config_data["context_tokens"], 16_384)
+                    self.assertEqual(app.read_config()["context_tokens"], 16_384)
+                    window.context_var.set("65 536")
+                    window._context_changed()
                     window.new_chat()
 
                     for tab, message, mode in ((window.chat_tab, "chat flow", "Обычный чат"),

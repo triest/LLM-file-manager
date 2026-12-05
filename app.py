@@ -59,6 +59,8 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 MAX_REQUEST_CHARS = 90_000
 CUDA_CONTEXT_TOKENS = 65_536
 CUDA_ORIGINAL_CONTEXT_TOKENS = 32_768
+CONTEXT_TOKEN_OPTIONS = (65_536, 32_768, 16_384, 8_192)
+CONTEXT_TOKEN_LABELS = {value: f"{value:,}".replace(",", " ") for value in CONTEXT_TOKEN_OPTIONS}
 CUDA_RUNTIME_VERSION = "b12973"
 CUDA_RUNTIME_URL = f"https://github.com/ggml-org/llama.cpp/releases/download/{CUDA_RUNTIME_VERSION}/llama-{CUDA_RUNTIME_VERSION}-bin-win-cuda-12.4-x64.zip"
 CUDA_RUNTIME_DIR = Path(os.environ.get("APPDATA", Path.home())) / "LocalFileManager" / "runtime" / f"llama-cpp-{CUDA_RUNTIME_VERSION}"
@@ -233,8 +235,9 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
     except (OSError, ValueError, StructError) as error:
         log_event(f"GGUF_METADATA_UNAVAILABLE model={model!r} error_type={type(error).__name__}")
         gguf_metadata = {}
+    context_limit = selected_context_limit(read_config())
     context_tokens, rope_config = inference_context_settings(
-        gguf_metadata, CUDA_CONTEXT_TOKENS, CUDA_ORIGINAL_CONTEXT_TOKENS,
+        gguf_metadata, context_limit, CUDA_ORIGINAL_CONTEXT_TOKENS,
         native_rope=qwen4_model or gemma4_model,
     )
     safe_request_chars = min(MAX_REQUEST_CHARS, max(4_000, int(context_tokens * 2.5)))
@@ -367,6 +370,14 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         _LOADED_MODEL.update({"path": str(model_path), "runtime": cuda_device, "gpu": True})
         log_event(f"LLM_REQUEST_OK model={model!r} device={cuda_device} elapsed_seconds={time.monotonic()-started:.1f}")
         return output
+
+def selected_context_limit(config: dict) -> int:
+    """Return a validated app context cap, defaulting to the established 65K profile."""
+    try:
+        value = int(config.get("context_tokens", CUDA_CONTEXT_TOKENS))
+    except (AttributeError, TypeError, ValueError):
+        return CUDA_CONTEXT_TOKENS
+    return value if value in CONTEXT_TOKEN_OPTIONS else CUDA_CONTEXT_TOKENS
 
 def compact_chat_messages(messages: list[dict], max_chars=MAX_REQUEST_CHARS):
     """Trim old turns to fit the local context window; never silently truncate current content."""
@@ -706,6 +717,8 @@ class App(tk.Tk):
             if entry: self.model_catalog.setdefault(*entry)
         if self.model_catalog and self.model.get() not in self.model_catalog:
             self.model.set(next(iter(self.model_catalog)))
+        self.context_tokens = selected_context_limit(self.config_data)
+        self.context_var = tk.StringVar(value=CONTEXT_TOKEN_LABELS[self.context_tokens])
         self.runtime_ready = runtime_executable() is not None and runtime_chat_executable() is not None
         self.runtime_installing = False
         self.chats = self._read_chats(); self.active_chat_id = None
@@ -818,8 +831,14 @@ class App(tk.Tk):
         self.status = tk.StringVar(value="Добавьте папку и нажмите «Сканировать».")
         status_bar = ttk.Frame(self); status_bar.grid(row=2, column=0, sticky="ew"); status_bar.columnconfigure(0, weight=1)
         ttk.Label(status_bar, textvariable=self.status, style="Status.TLabel", anchor="w").grid(row=0, column=0, sticky="ew")
+        ttk.Label(status_bar, text="Контекст:").grid(row=0, column=1, padx=(8, 3))
+        self.context_box = ttk.Combobox(status_bar, textvariable=self.context_var,
+                                        values=tuple(CONTEXT_TOKEN_LABELS[value] for value in CONTEXT_TOKEN_OPTIONS),
+                                        state="readonly", width=8)
+        self.context_box.grid(row=0, column=2, sticky="e")
+        self.context_box.bind("<<ComboboxSelected>>", self._context_changed)
         self.llm_progress = ttk.Progressbar(status_bar, mode="indeterminate", length=150)
-        self.llm_progress.grid(row=0, column=1, sticky="e", padx=12); self.llm_progress.grid_remove()
+        self.llm_progress.grid(row=0, column=3, sticky="e", padx=12); self.llm_progress.grid_remove()
         self._build_chat_ui(self.chat_tab)
         self._build_cursor_tab()
         self._build_mcp_tab()
@@ -987,6 +1006,12 @@ class App(tk.Tk):
         self.config_data.update({"model": self.model.get(), "model_dir": self.model_dir_var.get()})
         write_config(self.config_data)
         self.status.set(f"Выбрана модель {self.model.get()}. Она загрузится при следующем запросе.")
+    def _context_changed(self, _event=None):
+        reverse = {label: value for value, label in CONTEXT_TOKEN_LABELS.items()}
+        self.context_tokens = reverse.get(self.context_var.get(), CUDA_CONTEXT_TOKENS)
+        self.config_data["context_tokens"] = self.context_tokens
+        write_config(self.config_data)
+        self.status.set(f"Контекст нового запроса: {CONTEXT_TOKEN_LABELS[self.context_tokens]} токенов максимум. Текущий чат и вложения остаются целыми.")
     def _select_model_from_files(self):
         files = filedialog.askopenfilenames(title="Добавить модели GGUF", filetypes=[("Модели GGUF", "*.gguf"), ("Все файлы", "*.*")])
         if not files: return
