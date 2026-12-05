@@ -520,19 +520,34 @@ def goal_mode_instructions(goal: str = "") -> str:
 def is_image_generation_request(prompt: str) -> bool:
     return bool(re.search(r"(?:нарисуй|сгенерируй\s+(?:картинк|изображени)|создай\s+(?:картинк|изображени)|generate\s+(?:an?\s+)?image|draw\s+(?:an?\s+)?image)", prompt, re.IGNORECASE))
 
-def comfy_generate_checkpoint_image(prompt: str, base_url="http://127.0.0.1:8188", timeout=600) -> bytes:
-    """Generate with a locally installed ComfyUI checkpoint; only loopback URLs are allowed."""
+def comfy_generate_checkpoint_image(prompt: str, base_url=None, timeout=600) -> bytes:
+    """Generate with local ComfyUI Desktop or portable; only loopback URLs are allowed."""
     from urllib.parse import urlencode, urlsplit
-    parsed = urlsplit(base_url)
-    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
-        raise ValueError("Генерация разрешена только через локальный ComfyUI на этом компьютере.")
-    base_url = base_url.rstrip("/")
     def get_json(url):
         with urllib.request.urlopen(url, timeout=15) as response: return json.loads(response.read().decode("utf-8"))
-    try:
-        checkpoints = get_json(base_url + "/object_info/CheckpointLoaderSimple")["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
-    except (OSError, ValueError, KeyError, urllib.error.URLError) as error:
-        raise RuntimeError("Не удалось получить список локальных ComfyUI checkpoint-моделей. Проверьте, что ComfyUI запущен.") from error
+    if base_url is None:
+        # ComfyUI Desktop uses 8000 by default; portable/manual installs commonly use 8188.
+        endpoints = [f"http://127.0.0.1:{port}" for port in (8000, 8188)]
+        base_url = None
+        checkpoints = None
+        for endpoint in endpoints:
+            try:
+                available = get_json(endpoint + "/object_info/CheckpointLoaderSimple")["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+            except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError):
+                continue
+            base_url, checkpoints = endpoint, available
+            break
+        if base_url is None:
+            raise RuntimeError("Не удалось найти локальный ComfyUI. Запустите ComfyUI Desktop (127.0.0.1:8000) или portable/manual (127.0.0.1:8188).")
+    else:
+        parsed = urlsplit(base_url)
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("Генерация разрешена только через локальный ComfyUI на этом компьютере.")
+        base_url = base_url.rstrip("/")
+        try:
+            checkpoints = get_json(base_url + "/object_info/CheckpointLoaderSimple")["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+        except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError) as error:
+            raise RuntimeError("Не удалось получить список локальных ComfyUI checkpoint-моделей. Проверьте, что ComfyUI запущен.") from error
     if not checkpoints: raise RuntimeError("В ComfyUI не найдена готовая checkpoint-модель для генерации.")
     checkpoint = next((name for name in checkpoints if "chatrxl" in name.casefold()), checkpoints[0])
     workflow = {

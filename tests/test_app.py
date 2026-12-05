@@ -176,11 +176,28 @@ class ContextTests(unittest.TestCase):
             Response(bytes([137]) + b"PNG\r\n\x1a\nimage"),
         ]
         with patch.object(app.urllib.request, "urlopen", side_effect=replies) as open_url, patch.object(app.time, "sleep"):
-            image = app.comfy_generate_checkpoint_image("a quiet forest", timeout=3)
+            image = app.comfy_generate_checkpoint_image("a quiet forest", base_url="http://127.0.0.1:8188", timeout=3)
         self.assertTrue(image.startswith(bytes([137]) + b"PNG"))
         body = json.loads(open_url.call_args_list[1].args[0].data)
         self.assertEqual(body["prompt"]["1"]["inputs"]["ckpt_name"], "chatrxl-uncensored-fp16.safetensors")
         self.assertEqual(body["prompt"]["2"]["inputs"]["text"], "a quiet forest")
+
+    def test_image_generation_discovers_comfy_desktop_on_port_8000(self):
+        class Response:
+            def __init__(self, payload): self.payload = payload
+            def __enter__(self): return self
+            def __exit__(self, *_args): pass
+            def read(self): return self.payload
+        replies = [
+            Response(json.dumps({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["desktop.safetensors"]]}}}}).encode()),
+            Response(b'{"prompt_id":"desktop-job"}'),
+            Response(json.dumps({"desktop-job": {"outputs": {"7": {"images": [{"filename": "desktop.png", "type": "output"}]}}}}).encode()),
+            Response(b"desktop-png"),
+        ]
+        with patch.object(app.urllib.request, "urlopen", side_effect=replies) as open_url, patch.object(app.time, "sleep"):
+            image = app.comfy_generate_checkpoint_image("desktop test", timeout=3)
+        self.assertEqual(image, b"desktop-png")
+        self.assertTrue(open_url.call_args_list[0].args[0].startswith("http://127.0.0.1:8000/"))
 
     def test_image_generation_rejects_non_loopback_server(self):
         with self.assertRaisesRegex(ValueError, "только через локальный ComfyUI"):
