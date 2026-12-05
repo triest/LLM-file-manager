@@ -13,6 +13,24 @@ import file_data
 
 
 class TextAndSearchTests(unittest.TestCase):
+    def test_json_state_write_replaces_file_atomically_and_preserves_unicode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            path.write_text('{"old": true}', encoding="utf-8")
+            file_data.write_json_atomic(path, {"ответ": "готово"})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"ответ": "готово"})
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_json_state_replace_failure_keeps_previous_file_and_cleans_temp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            path.write_text('{"old": true}', encoding="utf-8")
+            with patch.object(file_data.os, "replace", side_effect=OSError("replace failed")):
+                with self.assertRaisesRegex(OSError, "replace failed"):
+                    file_data.write_json_atomic(path, {"new": True})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"old": True})
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
     def test_default_model_directory_is_n_drive(self):
         self.assertEqual(str(app.DEFAULT_MODELS_DIR), "N:\\LLM-Models")
 

@@ -43,7 +43,7 @@ from file_data import (
     MAX_TEXT, SUPPORTED, W_NS, Index as _FileIndex, app_data, app_logger, clean_html, docx_paragraphs,
     excel_workbook_text, extract_text, is_plain_text_file, load_excel_workbook_for_edit,
     log_event, read_config, read_editable_text, search_fold, search_word_stem,
-    validate_excel_operations, write_config, write_docx_edits, write_excel_operations, xml_text,
+    validate_excel_operations, write_config, write_docx_edits, write_excel_operations, write_json_atomic, xml_text,
 )
 from mcp_support import MCPError, MCPStdioClient
 from gguf_metadata import inference_context_settings, read_gguf_metadata
@@ -2281,7 +2281,7 @@ class App(tk.Tk):
             return []
 
     def _write_chats(self):
-        (app_data() / "chats.json").write_text(json.dumps(self.chats, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_json_atomic(app_data() / "chats.json", self.chats)
 
     def _save_current_chat(self):
         if not self.active_chat_id: return

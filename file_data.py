@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import threading
+import tempfile
 import zipfile
 from pathlib import Path
 from datetime import datetime
@@ -49,8 +50,26 @@ def read_config() -> dict:
     except (OSError, ValueError):
         return {"folders": [], "model": "qwen2.5:7b", "model_dir": str(Path("J:/OllamaModels"))}
 
+def write_json_atomic(path: str | Path, value) -> None:
+    """Replace a local JSON state file atomically from a flushed sibling temp file."""
+    path = Path(path)
+    encoded = json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8")
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile("wb", prefix=f".{path.name}.", suffix=".tmp", dir=path.parent, delete=False) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try: temporary_path.unlink()
+            except OSError: pass
+
 def write_config(config: dict) -> None:
-    (app_data() / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json_atomic(app_data() / "config.json", config)
 
 def clean_html(source: str) -> str:
     class TextOnly(HTMLParser):
