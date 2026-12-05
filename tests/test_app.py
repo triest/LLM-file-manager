@@ -304,6 +304,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("--rope-scaling", args)
         self.assertIn("rope_scaling=native", "\n".join(logs))
 
+    def test_runtime_uses_per_model_context_metadata(self):
+        metadata = {"architecture": "test", "context_length": 8192}
+        with patch.object(app, "read_gguf_metadata", return_value=metadata):
+            answer, commands, _logs = self._run_fake_runtime()
+        self.assertEqual(answer, "Проверочный ответ")
+        args = commands[0]
+        self.assertEqual(args[args.index("-c") + 1], "16384")
+        self.assertEqual(args[args.index("--yarn-orig-ctx") + 1], "8192")
+
     def test_runtime_errors_do_not_write_model_or_prompt_text_to_logs(self):
         secret = "SENSITIVE-ATTACHMENT-TEXT"
         _answer, _commands, logs = self._run_fake_runtime(returncode=2, stdout=secret, stderr=secret)

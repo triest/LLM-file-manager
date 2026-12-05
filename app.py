@@ -18,6 +18,7 @@ import site
 import sqlite3
 import subprocess
 import sys
+from struct import error as StructError
 import threading
 import time
 import tempfile
@@ -44,6 +45,7 @@ from file_data import (
     validate_excel_operations, write_config, write_docx_edits, write_excel_operations, xml_text,
 )
 from mcp_support import MCPError, MCPStdioClient
+from gguf_metadata import inference_context_settings, read_gguf_metadata
 
 class Index(_FileIndex):
     """Application index bound to the configured local data directory."""
@@ -196,9 +198,19 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
     model_path = resolve_model_path(models_dir, model)
     qwen4_model = "qwen4" in (model + " " + model_path.stem).casefold()
     gemma4_model = "gemma4" in (model + " " + model_path.stem).casefold()
+    try:
+        gguf_metadata = read_gguf_metadata(model_path)
+    except (OSError, ValueError, StructError) as error:
+        log_event(f"GGUF_METADATA_UNAVAILABLE model={model!r} error_type={type(error).__name__}")
+        gguf_metadata = {}
+    context_tokens, rope_config = inference_context_settings(
+        gguf_metadata, CUDA_CONTEXT_TOKENS, CUDA_ORIGINAL_CONTEXT_TOKENS,
+        native_rope=qwen4_model or gemma4_model,
+    )
+    safe_request_chars = min(MAX_REQUEST_CHARS, max(4_000, int(context_tokens * 2.5)))
     if any(message.get("_image_paths") for message in messages):
         raise ValueError("Для вложенных изображений выберите модель и формат, поддерживаемые встроенным GGUF-движком.")
-    compacted_messages, original_chars, sent_chars = compact_chat_messages(messages)
+    compacted_messages, original_chars, sent_chars = compact_chat_messages(messages, max_chars=safe_request_chars)
     device_check = subprocess.run([str(executable), "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=runtime_environment())
     cuda_match = re.search(r"^\s*(CUDA\d+):", device_check.stdout, re.MULTILINE)
@@ -207,8 +219,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         log_event(f"CUDA_DEVICE_ERROR model={model!r} exit={device_check.returncode} detail={detail!r}")
         raise RuntimeError("CUDA-видеокарта не обнаружена встроенным движком. Проверьте драйвер NVIDIA и журнал приложения.\n" + detail)
     cuda_device = cuda_match.group(1)
-    rope_config = "native" if qwen4_model or gemma4_model else f"yarn scale=2 orig_ctx={CUDA_ORIGINAL_CONTEXT_TOKENS}"
-    log_event(f"CUDA_DEVICE_SELECTED name={cuda_device} devices={device_check.stdout.strip()!r} gpu_layers=all context_tokens={CUDA_CONTEXT_TOKENS} kv_cache=q4_0 rope_scaling={rope_config}")
+    log_event(f"CUDA_DEVICE_SELECTED name={cuda_device} devices={device_check.stdout.strip()!r} gpu_layers=all context_tokens={context_tokens} metadata_context={gguf_metadata.get('context_length')} kv_cache=q4_0 rope_scaling={rope_config}")
     system = next((str(item.get("content", "")) for item in compacted_messages if item.get("role") == "system"), "Отвечай на языке пользователя.")
     turns = [item for item in compacted_messages if item.get("role") != "system"]
     prompt = "\n\n".join(("Пользователь" if item.get("role") == "user" else "Ассистент") + ":\n" + str(item.get("content", "")) for item in turns)
@@ -225,18 +236,19 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
             temp = Path(temp_dir); prompt_file = temp / "prompt.txt"; system_file = temp / "system.txt"
             prompt_file.write_text(prompt, encoding="utf-8"); system_file.write_text(system, encoding="utf-8")
             command = [str(executable), "-m", str(model_path), "-f", str(prompt_file), "--system-prompt-file", str(system_file),
-                       "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(CUDA_CONTEXT_TOKENS)]
+                       "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(context_tokens)]
             if qwen4_model:
                 # Qwen4's PLE/ngram table is not a transformer layer. Keep all
                 # compute layers on CUDA while lazily reading this large tensor
                 # from the model files through the CPU buffer.
                 command.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"])
-            elif gemma4_model:
+            if gemma4_model:
                 # Gemma 4 uses a Jinja chat template; its GGUF metadata provides
                 # the native RoPE settings, so do not apply the generic YaRN override.
                 command.append("--jinja")
-            else:
-                command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(CUDA_ORIGINAL_CONTEXT_TOKENS)])
+            if rope_config.startswith("yarn"):
+                rope_original_context = int(rope_config.rsplit("=", 1)[1])
+                command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(rope_original_context)])
             command.extend(["-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
                             "--simple-io", "--conversation", "--single-turn", "--no-display-prompt"])
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
