@@ -146,7 +146,9 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
                 label = "/".join(relative[2:-1]) + ":" + relative[-1]
                 found[label] = blob.resolve()
     if root.is_dir():
-        for model_path in root.rglob("*.gguf"):
+        # Duplicate labels are possible when the same model was downloaded to
+        # multiple subfolders. Prefer the copy nearest the selected model root.
+        for model_path in sorted(root.rglob("*.gguf"), key=lambda path: (len(path.relative_to(root).parts), str(path).casefold())):
             entry = gguf_model_entry(model_path)
             if entry: found.setdefault(*entry)
     return dict(sorted(found.items(), key=lambda item: item[0].casefold()))

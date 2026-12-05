@@ -87,6 +87,18 @@ class TextAndSearchTests(unittest.TestCase):
             self.assertIsNone(app.gguf_model_entry(browser_stub))
             self.assertIsNone(app.gguf_model_entry(incomplete))
 
+    def test_duplicate_model_label_prefers_shallower_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            label = "Qwen4-35B-A3B-VAL-APEX-NanoPlus-V3"
+            direct = root / label / f"{label}-00001-of-00002.gguf"
+            nested = root / "Qwen" / label / f"{label}-00001-of-00002.gguf"
+            direct.parent.mkdir(parents=True); nested.parent.mkdir(parents=True)
+            direct.write_bytes(b"nearest model copy")
+            nested.write_bytes(b"nested model copy")
+            found = app.discover_model_files(root)
+            self.assertEqual(found[label], direct.resolve())
+
     def test_model_discovery_stays_inside_selected_model_folder(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
