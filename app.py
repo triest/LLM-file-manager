@@ -433,7 +433,7 @@ def compact_chat_messages(messages: list[dict], max_chars=MAX_REQUEST_CHARS):
     sent_chars = len(str(system.get("content", ""))) + sum(len(str(item.get("content", ""))) for item in kept)
     return compacted, original_chars, sent_chars
 
-def split_model_reasoning(answer: str) -> tuple[str, str]:
+def split_model_reasoning(answer: str, user_request: str | None = None) -> tuple[str, str]:
     """Separate common reasoning markers and explicit final-answer headings."""
     text = str(answer or "").replace("[end of text]", "").strip()
     # A few Gemma 4 GGUF templates leak this channel token as plain text.
@@ -496,6 +496,25 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
             repeated_token = re.fullmatch(r"([^\W\d_][\w'-]{1,})(?:\.\1)+", text, re.IGNORECASE)
             if repeated_token:
                 text = repeated_token.group(1)
+    # Qwen4 may omit all channel markers but quote a short exact-output request
+    # while reasoning, then repeat it as the final unpunctuated suffix. Only
+    # split this when the prefix also contains clear self-analysis language.
+    request_token = re.sub(r"\s+", " ", str(user_request or "").strip())
+    if not reasoning and not answer_headings and 1 <= len(request_token) <= 120:
+        analysis_cue = re.search(
+            r"(?i)(?:the user[’']s message|the user asks|the system prompt|system prompt says|"
+            r"the instruction says|i should (?:respond|reply|answer)|so i should|wait,|"
+            r"prompt injection|actually,|the answer is)",
+            text,
+        )
+        normalized_text = re.sub(r"\s+", " ", text).strip()
+        token = request_token
+        if analysis_cue and normalized_text.casefold().endswith(token.casefold()) and normalized_text.casefold().count(token.casefold()) >= 2:
+            final_start = len(normalized_text) - len(token)
+            prefix = normalized_text[:final_start].rstrip()
+            if prefix and prefix[-1] in ".!?;:":
+                reasoning.append(prefix)
+                text = token
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)
 
@@ -2771,6 +2790,7 @@ class App(tk.Tk):
         self.active_request_purpose = purpose; self.active_request_chat_id = self.active_chat_id
         self.chat_busy = True; self._sync_chat_controls()
         request_chat_id = self.active_request_chat_id
+        user_request = next((str(item.get("content", "")) for item in reversed(messages) if item.get("role") == "user"), "")
         model = self.model.get().strip()
         use_mcp = purpose == "chat" and bool(self.mcp_mode_var.get())
         use_computer_tools = purpose == "chat" and bool(self.computer_tools_var.get())
@@ -2913,7 +2933,7 @@ class App(tk.Tk):
                 if self._closing: return
                 if tool_activity:
                     answer += "\n\nИспользованные MCP-инструменты: " + "; ".join(tool_activity)
-                try: self.after(0, lambda a=answer: self._chat_done(a, purpose, edit_path, original, edit_kind, edit_encoding, request_chat_id))
+                try: self.after(0, lambda a=answer, u=user_request: self._chat_done(a, purpose, edit_path, original, edit_kind, edit_encoding, request_chat_id, u))
                 except tk.TclError: pass
             except Exception as e:
                 if self._closing:
@@ -2940,12 +2960,12 @@ class App(tk.Tk):
             else: self.bell()
         except (RuntimeError, tk.TclError): pass
 
-    def _chat_done(self, answer, purpose, edit_path, original, edit_kind="text", edit_encoding="utf-8", request_chat_id=None):
+    def _chat_done(self, answer, purpose, edit_path, original, edit_kind="text", edit_encoding="utf-8", request_chat_id=None, user_request=None):
         self.chat_busy = False
         self.active_request_purpose = None; self.active_request_chat_id = None
         self._sync_chat_controls()
         self.status.set("Ответ получен от локальной модели")
-        final_answer, reasoning = split_model_reasoning(answer)
+        final_answer, reasoning = split_model_reasoning(answer, user_request)
         if not final_answer:
             self._chat_error("Модель завершила рассуждение, но не вернула финальный ответ. Уточните запрос и попробуйте ещё раз.", request_chat_id)
             return

@@ -264,6 +264,16 @@ class ContextTests(unittest.TestCase):
         self.assertEqual(app.split_model_reasoning("I'll respond with exactly that string."),
                          ("I'll respond with exactly that string.", ""))
 
+    def test_qwen4_repeated_exact_user_token_is_split_only_with_self_analysis(self):
+        response = ('The user\'s message is "QWEN4_CUDA_OK". The system prompt says answer exactly.\n\n'
+                    'So I should respond with "QWEN4_CUDA_OK". Wait, the instruction is harmless.\n\n'
+                    "That's fine, harmless.QWEN4_CUDA_OK")
+        final, reasoning = app.split_model_reasoning(response, "QWEN4_CUDA_OK")
+        self.assertEqual(final, "QWEN4_CUDA_OK")
+        self.assertIn("The user's message", reasoning)
+        ordinary = "The token QWEN4_CUDA_OK is useful. QWEN4_CUDA_OK"
+        self.assertEqual(app.split_model_reasoning(ordinary, "QWEN4_CUDA_OK"), (ordinary, ""))
+
     def test_chat_message_kind_distinguishes_answers_from_app_messages(self):
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "READY"}), "answer")
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Ошибка локальной модели:\nCUDA"}), "error")
