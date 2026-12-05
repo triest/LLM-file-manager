@@ -156,6 +156,8 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
 def gguf_model_entry(model_path: str | Path):
     """Return the display label and first shard path for a GGUF model file."""
     path = Path(model_path).expanduser()
+    if path.name.casefold().startswith("mmproj"):
+        return None
     if path.name.casefold().endswith((".part.gguf", ".gguf.part")): return None
     shard = re.search(r"-([0-9]{5})-of-([0-9]{5})$", path.stem, re.IGNORECASE)
     if shard:
@@ -176,6 +178,8 @@ def resolve_model_path(models_dir: str | Path, model: str) -> Path:
     root = _require_n_drive_model_path(models_dir)
     direct = Path(model).expanduser()
     if direct.is_file() and direct.suffix.lower() == ".gguf":
+        if direct.name.casefold().startswith("mmproj"):
+            raise ValueError("Файл mmproj является vision projector и не может быть выбран как самостоятельная модель.")
         direct = _require_n_drive_model_path(direct, "Файл GGUF-модели")
         return direct.resolve()
     catalog = discover_model_files(root)
@@ -193,10 +197,24 @@ def resolve_model_path(models_dir: str | Path, model: str) -> Path:
     raise FileNotFoundError(f"Модель «{model}» не найдена в папке:\n{root}\nВыберите папку с файлами GGUF или хранилище моделей с каталогами manifests/blobs.")
 
 def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout=180):
-    executable = runtime_chat_executable()
+    image_paths = list(dict.fromkeys(
+        str(Path(path).resolve())
+        for message in messages
+        for path in (message.get("_image_paths") or [])
+    ))
+    if len(image_paths) > 4:
+        raise ValueError("За один запрос можно анализировать не больше четырёх изображений. Разделите их на несколько сообщений.")
+    executable = runtime_multimodal_executable() if image_paths else runtime_chat_executable()
     if not executable:
+        if image_paths:
+            raise RuntimeError("Установленный llama.cpp runtime не содержит llama-cli.exe с поддержкой изображений. Обновите runtime приложения.")
         raise RuntimeError("Встроенный движок диалоговых шаблонов устанавливается автоматически. Подождите минуту и повторите запрос.")
     model_path = resolve_model_path(models_dir, model)
+    mmproj_path = resolve_multimodal_projector(model_path) if image_paths else None
+    if any(not Path(path).is_file() for path in image_paths):
+        raise ValueError("Одно из прикреплённых изображений больше недоступно. Прикрепите его ещё раз.")
+    if any("," in path for path in image_paths):
+        raise ValueError("Для путей к изображениям с запятой llama.cpp не может однозначно разобрать список. Переименуйте файл или папку и прикрепите изображение заново.")
     model_identity = (model + " " + model_path.stem).casefold()
     qwen4_model = "qwen4" in model_identity
     qwen35_model = "qwen3.5" in model_identity or "qwen35" in model_identity
@@ -211,8 +229,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         native_rope=qwen4_model or gemma4_model,
     )
     safe_request_chars = min(MAX_REQUEST_CHARS, max(4_000, int(context_tokens * 2.5)))
-    if any(message.get("_image_paths") for message in messages):
-        raise ValueError("Для вложенных изображений выберите модель и формат, поддерживаемые встроенным GGUF-движком.")
+    image_max_tokens = min(4096, max(512, context_tokens // max(4, 4 * len(image_paths)))) if image_paths else None
     compacted_messages, original_chars, sent_chars = compact_chat_messages(messages, max_chars=safe_request_chars)
     device_check = subprocess.run([str(executable), "--list-devices"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=runtime_environment())
@@ -229,7 +246,7 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
     if len(turns) == 1 and turns[0].get("role") == "user": prompt = str(turns[0].get("content", ""))
     if not prompt: raise ValueError("В сообщении нет текста для модели.")
     temperature = "0.6" if "deepseek-r1" in model.casefold() else "0.2"
-    log_event(f"LLM_REQUEST_START model={model!r} model_path={str(model_path)!r} device={cuda_device} prompt_chars={len(prompt)} system_chars={len(system)} context_chars={original_chars}->{sent_chars}")
+    log_event(f"LLM_REQUEST_START model={model!r} model_path={str(model_path)!r} device={cuda_device} prompt_chars={len(prompt)} system_chars={len(system)} image_count={len(image_paths)} context_chars={original_chars}->{sent_chars}")
     started = time.monotonic()
     if _INFERENCE_STOP.is_set(): raise RuntimeError("CUDA-запрос отменён: приложение закрывается.")
     with _INFERENCE_LOCK:
@@ -240,6 +257,9 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
             prompt_file.write_text(prompt, encoding="utf-8"); system_file.write_text(system, encoding="utf-8")
             command = [str(executable), "-m", str(model_path), "-f", str(prompt_file), "--system-prompt-file", str(system_file),
                        "-n", "2048", "--temp", temperature, "-dev", cuda_device, "-ngl", "999", "-c", str(context_tokens)]
+            if image_paths:
+                command.extend(["--mmproj", str(mmproj_path), "--mmproj-device", cuda_device,
+                                "--image", ",".join(image_paths), "--image-max-tokens", str(image_max_tokens)])
             if qwen4_model:
                 # Qwen4's PLE/ngram table is not a transformer layer. Keep all
                 # compute layers on CUDA while lazily reading this large tensor
@@ -253,7 +273,9 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                 rope_original_context = int(rope_config.rsplit("=", 1)[1])
                 command.extend(["--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", str(rope_original_context)])
             command.extend(["-ctk", "q4_0", "-ctv", "q4_0", "-fa", "on", "--batch-size", "512",
-                            "--simple-io", "--conversation", "--single-turn", "--no-display-prompt"])
+                            "--simple-io", "--single-turn", "--no-display-prompt"])
+            if not image_paths:
+                command.append("--conversation")
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                        encoding="utf-8", errors="replace",
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=runtime_environment())
@@ -497,6 +519,34 @@ def runtime_executable() -> Path | None:
 def runtime_chat_executable() -> Path | None:
     executable = CUDA_RUNTIME_DIR / "llama-completion.exe"
     return executable if executable.is_file() else None
+
+def runtime_multimodal_executable() -> Path | None:
+    executable = CUDA_RUNTIME_DIR / "llama-cli.exe"
+    return executable if executable.is_file() else None
+
+def resolve_multimodal_projector(model_path: str | Path) -> Path:
+    """Find the local vision projector shipped beside a GGUF model on N:."""
+    model_path = _require_n_drive_model_path(model_path, "Файл GGUF-модели")
+    candidates = sorted(
+        (path.resolve() for path in model_path.parent.glob("mmproj*.gguf")
+         if path.is_file() and not path.name.casefold().endswith((".part.gguf", ".gguf.part"))),
+        key=lambda path: path.name.casefold(),
+    )
+    if not candidates:
+        raise RuntimeError(
+            "Для анализа изображений нужна локальная модель с vision projector mmproj*.gguf "
+            "в той же папке, что и основной GGUF. Загрузите projector через Download Master "
+            "на диск N:; текстовые запросы этой модели продолжат работать без него."
+        )
+    bf16 = [path for path in candidates if "bf16" in path.name.casefold()]
+    if len(bf16) == 1:
+        return _require_n_drive_model_path(bf16[0], "Vision projector GGUF")
+    if len(candidates) == 1:
+        return _require_n_drive_model_path(candidates[0], "Vision projector GGUF")
+    raise RuntimeError(
+        "В папке модели найдено несколько mmproj*.gguf и не удалось однозначно выбрать projector. "
+        "Оставьте рядом один projector или один вариант bf16."
+    )
 
 def runtime_environment() -> dict[str, str]:
     env = os.environ.copy()

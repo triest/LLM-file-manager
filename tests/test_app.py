@@ -70,6 +70,37 @@ class TextAndSearchTests(unittest.TestCase):
             self.assertEqual(found["qwen2.5:7b"], blob.resolve())
             self.assertEqual(found["coder"], direct.resolve())
 
+    def test_multimodal_projector_is_not_listed_as_a_chat_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "Qwen3.5-9B-Q4_K_M.gguf"
+            projector = root / "mmproj-Qwen3.5-9B-bf16.gguf"
+            model.write_bytes(b"model")
+            projector.write_bytes(b"projector")
+            self.assertEqual(app.discover_model_files(root), {"Qwen3.5-9B-Q4_K_M": model.resolve()})
+            self.assertEqual(app.discover_model_files(projector), {})
+            with patch.object(app, "_require_n_drive_model_path", side_effect=lambda path, *_args: Path(path).resolve()):
+                with self.assertRaisesRegex(ValueError, "не может быть выбра.*самостоятельная модель"):
+                    app.resolve_model_path(str(root), str(projector))
+
+    def test_multimodal_projector_prefers_bf16_and_reports_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            model = root / "Qwen3.5.gguf"
+            model.write_bytes(b"model")
+            f16 = root / "mmproj-Qwen3.5-f16.gguf"
+            bf16 = root / "mmproj-Qwen3.5-bf16.gguf"
+            f16.write_bytes(b"f16")
+            bf16.write_bytes(b"bf16")
+            with patch.object(app, "_require_n_drive_model_path", side_effect=lambda path, *_args: Path(path).resolve()):
+                self.assertEqual(app.resolve_multimodal_projector(model), bf16.resolve())
+                empty_root = root / "without-projector"
+                empty_root.mkdir()
+                missing_model = empty_root / "Qwen3.5.gguf"
+                missing_model.write_bytes(b"model")
+                with self.assertRaisesRegex(RuntimeError, "vision projector"):
+                    app.resolve_multimodal_projector(missing_model)
+
     def test_split_gguf_is_listed_once_by_model_name(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -255,11 +286,16 @@ class DocumentEditTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model"):
+    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         model_path = Path(temp.name) / (model_name + ".gguf")
         model_path.write_bytes(b"fake model")
+        multimodal_path = Path(temp.name) / "llama-cli.exe"
+        image_path = Path(temp.name) / "sample.png"
+        image_path.write_bytes(b"fake image")
+        projector_path = Path(temp.name) / "mmproj-bf16.gguf"
+        projector_path.write_bytes(b"fake projector")
         commands = []
         logs = []
 
@@ -283,7 +319,12 @@ class RuntimeTests(unittest.TestCase):
         run_result = __import__("subprocess").CompletedProcess([], 0, "CUDA0: NVIDIA GPU\n", "")
         app._INFERENCE_STOP.clear()
         self.addCleanup(app._INFERENCE_STOP.clear)
+        messages = [{"role": "user", "content": "safe test question"}]
+        if include_image:
+            messages[-1]["_image_paths"] = [str(image_path)]
         with patch.object(app, "runtime_chat_executable", return_value=Path("llama-completion.exe")), \
+             patch.object(app, "runtime_multimodal_executable", return_value=multimodal_path), \
+             patch.object(app, "resolve_multimodal_projector", return_value=projector_path), \
              patch.object(app, "resolve_model_path", return_value=model_path), \
              patch.object(app, "app_data", return_value=Path(temp.name) / "appdata"), \
              patch.object(app, "runtime_environment", return_value={}), \
@@ -291,7 +332,7 @@ class RuntimeTests(unittest.TestCase):
              patch.object(app.subprocess, "Popen", side_effect=FakeProcess), \
              patch.object(app, "log_event", side_effect=logs.append):
             try:
-                answer = app.local_chat(temp.name, model_name, [{"role": "user", "content": "safe test question"}], timeout=2)
+                answer = app.local_chat(temp.name, model_name, messages, timeout=2)
             except RuntimeError:
                 answer = None
         return answer, commands, logs
@@ -339,6 +380,25 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("--rope-scaling", args)
         self.assertEqual(args[args.index("-c") + 1], "65536")
         self.assertIn("rope_scaling=native", "\n".join(logs))
+
+    def test_attached_image_uses_local_cuda_cli_and_projector(self):
+        answer, commands, _logs = self._run_fake_runtime(include_image=True, model_name="Qwen3.5-9B-Q4_K_M")
+        args = commands[0]
+        self.assertEqual(answer, "Проверочный ответ")
+        self.assertEqual(Path(args[0]).name, "llama-cli.exe")
+        self.assertEqual(Path(args[args.index("--mmproj") + 1]).name, "mmproj-bf16.gguf")
+        self.assertEqual(args[args.index("--mmproj-device") + 1], "CUDA0")
+        self.assertEqual(Path(args[args.index("--image") + 1]).name, "sample.png")
+        self.assertEqual(args[args.index("--image-max-tokens") + 1], "4096")
+        self.assertEqual(args[args.index("-dev") + 1], "CUDA0")
+        self.assertEqual(args[args.index("-ngl") + 1], "999")
+        self.assertIn("--single-turn", args)
+        self.assertNotIn("--conversation", args)
+
+    def test_attached_images_enforce_a_four_image_limit(self):
+        messages = [{"role": "user", "content": "compare these images", "_image_paths": [f"image-{i}.png" for i in range(5)]}]
+        with self.assertRaisesRegex(ValueError, "не больше четырёх изображений"):
+            app.local_chat("N:\\LLM-Models", "model", messages)
 
     def test_runtime_uses_per_model_context_metadata(self):
         metadata = {"architecture": "test", "context_length": 8192}
