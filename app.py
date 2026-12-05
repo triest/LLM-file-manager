@@ -1010,6 +1010,9 @@ class App(tk.Tk):
         RoundedButton(search, text="Найти", command=self._refresh_results).grid(row=0, column=1, padx=4)
         ttk.Label(left, text="Ищет в именах файлов и тексте TXT, DOCX, XLSX, PPTX, ODT, CSV, PDF* и других текстовых файлов.", wraplength=500).grid(row=1, column=0, sticky="w", pady=6)
         self.tree = ttk.Treeview(left, columns=("type", "size", "date"), show="tree headings", selectmode="browse")
+        self.tree.bind("<Control-c>", self.copy_selected_file_path)
+        self.tree.bind("<Control-Insert>", self.copy_selected_file_path)
+        self.tree.bind("<Button-3>", self._show_file_context_menu)
         self.tree.heading("#0", text="Файл"); self.tree.heading("type", text="Тип"); self.tree.heading("size", text="Размер"); self.tree.heading("date", text="Изменён")
         self.tree.column("#0", width=340); self.tree.column("type", width=75); self.tree.column("size", width=90); self.tree.column("date", width=125)
         self.tree.grid(row=2, column=0, sticky="nsew"); self.tree.bind("<<TreeviewSelect>>", self._show_selected); self.tree.bind("<Double-1>", lambda e: self.open_selected())
@@ -1020,6 +1023,7 @@ class App(tk.Tk):
         right = ttk.Frame(body, padding=8); right.columnconfigure(0, weight=1); right.rowconfigure(1, weight=1); body.add(right, weight=2)
         ttk.Label(right, text="Содержимое документа", style="Section.TLabel").grid(row=0, column=0, sticky="w")
         self.preview = tk.Text(right, wrap="word", font=("Segoe UI", 10), state="disabled", background="#ffffff", foreground="#374151", insertbackground="#202123", borderwidth=0, padx=12, pady=10); self.preview.grid(row=1, column=0, sticky="nsew", pady=6)
+        self._bind_copyable_text(self.preview)
         ttk.Label(right, text="Встроенная локальная модель").grid(row=2, column=0, sticky="w", pady=(6,2))
         model_folder = ttk.Frame(right); model_folder.grid(row=3, column=0, sticky="ew"); model_folder.columnconfigure(0, weight=1)
         RoundedEntry(model_folder, textvariable=self.model_dir_var, state="readonly").grid(row=0, column=0, sticky="ew")
@@ -1183,6 +1187,7 @@ class App(tk.Tk):
         self.files_goal_entry.bind("<FocusOut>", lambda _e: self._save_current_chat()); self.files_goal_entry.bind("<Return>", lambda _e: self._save_current_chat())
         self.files_goal_bar = goal_row
         self.files_chat_display = tk.Text(panel, wrap="word", state="disabled", font=("Segoe UI", 10), padx=12, pady=12, background="#ffffff", foreground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#e5e7eb")
+        self._bind_copyable_text(self.files_chat_display)
         self.files_chat_display.grid(row=4, column=0, sticky="nsew", pady=(4, 5))
         scroll = ttk.Scrollbar(panel, orient="vertical", command=self.files_chat_display.yview); scroll.grid(row=4, column=1, sticky="ns", pady=(4, 5)); self.files_chat_display.configure(yscrollcommand=scroll.set)
         self.files_chat_display.tag_configure("user", foreground="#08765b", spacing1=10, spacing3=6, font=("Segoe UI Semibold", 10, "bold")); self.files_chat_display.tag_configure("assistant", foreground="#202123", spacing1=8, spacing3=14); self.files_chat_display.tag_configure("system", foreground="#6b7280", spacing1=8, spacing3=8)
@@ -1304,6 +1309,7 @@ class App(tk.Tk):
         self.cursor_model_box.grid(row=0, column=1, sticky="ew", padx=5); self.cursor_model_box.bind("<<ComboboxSelected>>", self._model_changed)
         RoundedButton(cursor_head, text="Добавить модель…", command=self._select_model_from_files).grid(row=0, column=2, padx=3)
         self.cursor_chat_display = tk.Text(right, wrap="word", state="disabled", font=("Segoe UI", 10), padx=12, pady=12, background="#ffffff", foreground="#202123", borderwidth=0, highlightthickness=1, highlightbackground="#e5e7eb")
+        self._bind_copyable_text(self.cursor_chat_display)
         self.cursor_chat_display.grid(row=1, column=0, sticky="nsew", pady=(8, 4))
         cursor_scroll = ttk.Scrollbar(right, orient="vertical", command=self.cursor_chat_display.yview); cursor_scroll.grid(row=1, column=1, sticky="ns", pady=(8, 4)); self.cursor_chat_display.configure(yscrollcommand=cursor_scroll.set)
         self.cursor_chat_display.tag_configure("user", foreground="#08765b", spacing1=10, spacing3=6, font=("Segoe UI Semibold", 10, "bold")); self.cursor_chat_display.tag_configure("assistant", foreground="#202123", spacing1=8, spacing3=14); self.cursor_chat_display.tag_configure("system", foreground="#6b7280", spacing1=8, spacing3=8)
@@ -2546,6 +2552,7 @@ class App(tk.Tk):
         transcript = ttk.Frame(body); transcript.columnconfigure(0, weight=1); transcript.rowconfigure(0, weight=1)
         body.add(transcript, weight=4); self.chat_body = body
         self.chat_display = tk.Text(transcript, wrap="word", state="disabled", font=("Segoe UI", 11), padx=24, pady=18, background="#ffffff", foreground="#202123", insertbackground="#0f8b6d", selectbackground="#d9eee6", borderwidth=0, highlightthickness=0)
+        self._bind_copyable_text(self.chat_display)
         self.chat_display.grid(row=0, column=0, sticky="nsew")
         chat_history_scroll = ttk.Scrollbar(transcript, orient="vertical", command=self.chat_display.yview)
         chat_history_scroll.grid(row=0, column=1, sticky="ns"); self.chat_display.configure(yscrollcommand=chat_history_scroll.set)
@@ -2596,6 +2603,55 @@ class App(tk.Tk):
         self.chat_composer.tag_lower("surface")
         self.chat_composer.coords(self.chat_composer_item, 14, 10)
         self.chat_composer.itemconfigure(self.chat_composer_item, width=max(120, width - 28), height=max(60, height - 20))
+
+    def _bind_copyable_text(self, widget):
+        widget.bind("<Control-c>", lambda _event, target=widget: self.copy_text_selection(target), add="+")
+        widget.bind("<Control-Insert>", lambda _event, target=widget: self.copy_text_selection(target), add="+")
+        widget.bind("<Button-3>", lambda event, target=widget: self._show_text_context_menu(event, target), add="+")
+
+    def _copy_to_clipboard(self, value):
+        if not value: return "break"
+        try:
+            self.clipboard_clear(); self.clipboard_append(value); self.update_idletasks()
+            if hasattr(self, "status"): self.status.set("Скопировано в буфер обмена")
+        except tk.TclError:
+            pass
+        return "break"
+
+    def copy_text_selection(self, widget):
+        try:
+            selected = widget.get("sel.first", "sel.last")
+        except (tk.TclError, AttributeError):
+            selected = ""
+        return self._copy_to_clipboard(selected)
+
+    def copy_text_all(self, widget):
+        try:
+            value = widget.get("1.0", "end-1c")
+        except (tk.TclError, AttributeError):
+            value = ""
+        return self._copy_to_clipboard(value)
+
+    def _show_text_context_menu(self, event, widget):
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="Копировать выделенное", command=lambda: self.copy_text_selection(widget))
+        menu.add_command(label="Копировать весь текст", command=lambda: self.copy_text_all(widget))
+        menu.tk_popup(event.x_root, event.y_root)
+        return "break"
+
+    def copy_selected_file_path(self, _event=None):
+        row = self.selected()
+        return self._copy_to_clipboard(row[0] if row else "")
+
+    def _show_file_context_menu(self, event):
+        item = self.tree.identify_row(event.y)
+        if item:
+            self.tree.selection_set(item)
+            self.tree.focus(item)
+        menu = tk.Menu(self, tearoff=False)
+        menu.add_command(label="Копировать путь к файлу", command=self.copy_selected_file_path)
+        menu.tk_popup(event.x_root, event.y_root)
+        return "break"
 
     def _render_chat(self):
         if not self.chat_window or not self.chat_window.winfo_exists(): return
@@ -3187,6 +3243,8 @@ class App(tk.Tk):
             for index, (path, name, ext, size, mtime, _body) in enumerate(self.rows):
                 self.tree.insert("", "end", iid=str(index), text=name,
                                  values=(ext or "файл", human_size(size), datetime.fromtimestamp(mtime).strftime("%d.%m.%Y %H:%M")))
+            if self.rows:
+                self.tree.selection_set("0"); self.tree.focus("0"); self._show_selected()
         self.chat_busy = False
         self.active_request_purpose = None; self.active_request_chat_id = None
         self.last_assistant_answer = answer
