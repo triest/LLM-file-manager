@@ -221,6 +221,17 @@ class ContextTests(unittest.TestCase):
         final, reasoning = app.split_model_reasoning("Thinking Process: private analysis\n</think>\n\n4")
         self.assertEqual(reasoning, "Thinking Process: private analysis")
         self.assertEqual(final, "4")
+        final, reasoning = app.split_model_reasoning("The user asks in Russian. We should calculate 2 + 2. Answer: 4.4")
+        self.assertEqual(reasoning, "The user asks in Russian. We should calculate 2 + 2.")
+        self.assertEqual(final, "4.4")
+        final, reasoning = app.split_model_reasoning("Answer: 42")
+        self.assertEqual(final, "42")
+        self.assertEqual(reasoning, "")
+        qwen4 = ("The user asks to respond exactly READY. The system prompt says don't restate the request. "
+                 "So answer: READY. The user asked for READY. So answer: READY.READY")
+        final, reasoning = app.split_model_reasoning(qwen4)
+        self.assertIn("The user asks", reasoning)
+        self.assertEqual(final, "READY")
 
 
 class DocumentEditTests(unittest.TestCase):
@@ -514,6 +525,17 @@ class TkWorkflowTests(unittest.TestCase):
                 try:
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
+                    window.chat_history = [{"role": "assistant", "content": "READY"}]
+                    window._render_chat()
+                    self.assertIn("Ответ", window.chat_display.get("1.0", "end"))
+                    self.assertNotIn("Размышления модели", window.chat_display.get("1.0", "end"))
+                    window.chat_history = [{"role": "assistant", "content": "READY", "reasoning": "Промежуточный разбор"}]
+                    window._render_chat()
+                    rendered = window.chat_display.get("1.0", "end")
+                    self.assertIn("Размышления модели", rendered)
+                    self.assertIn("Промежуточный разбор", rendered)
+                    self.assertIn("Ответ", rendered)
+                    window.chat_history = []
                     self.assertEqual(window.context_var.get(), "65 536")
                     window.context_var.set("16 384")
                     window._context_changed()
