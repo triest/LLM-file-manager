@@ -334,11 +334,20 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                     "не исправляет несовместимые метаданные. Добавьте отдельный GGUF, подготовленный для llama.cpp, "
                     "через «Добавить GGUF…». Исходный файл модели не изменён."
                 )
-            if qwen4_model and re.search(r"(?:cudaMalloc failed|out of memory|failed to allocate|allocation failed)", detail, re.IGNORECASE):
+            if re.search(
+                r"(?:cudaMalloc failed|out of memory|failed to allocate|allocation failed|failed to fit params to free device memory)",
+                detail, re.IGNORECASE,
+            ):
+                if qwen4_model:
+                    raise RuntimeError(
+                        "Qwen4 не поместила вычислительную часть модели и KV-кэш в CUDA-память. "
+                        "Закройте приложения, занявшие видеопамять, или уменьшите контекст; "
+                        "n-gram PLE уже читается отдельно и не переключает слои модели на CPU."
+                    )
                 raise RuntimeError(
-                    "Qwen4 не поместила вычислительную часть модели и KV-кэш в CUDA-память. "
-                    "Закройте приложения, занявшие видеопамять, или уменьшите контекст; "
-                    "n-gram PLE уже читается отдельно и не переключает слои модели на CPU."
+                    f"Модель «{model}» и её KV-кэш не поместились в CUDA-память. "
+                    "Закройте приложения, занявшие VRAM, выберите более лёгкую GGUF или уменьшите контекст. "
+                    "Вычислительные слои не переводились на CPU."
                 )
             raise RuntimeError(f"llama.cpp завершился с кодом {result.returncode}:\n{detail}")
         output = result.stdout

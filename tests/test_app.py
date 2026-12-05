@@ -286,7 +286,7 @@ class DocumentEditTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
-    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False):
+    def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False, error_sink=None):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         model_path = Path(temp.name) / (model_name + ".gguf")
@@ -333,8 +333,9 @@ class RuntimeTests(unittest.TestCase):
              patch.object(app, "log_event", side_effect=logs.append):
             try:
                 answer = app.local_chat(temp.name, model_name, messages, timeout=2)
-            except RuntimeError:
+            except RuntimeError as error:
                 answer = None
+                if error_sink is not None: error_sink.append(str(error))
         return answer, commands, logs
 
     def test_runtime_explicitly_uses_cuda_and_preserved_context_configuration(self):
@@ -439,6 +440,19 @@ class RuntimeTests(unittest.TestCase):
         _answer, _commands, logs = self._run_fake_runtime(returncode=2, stdout=secret, stderr=secret)
         self.assertNotIn(secret, "\n".join(logs))
         self.assertTrue(any("LLM_REQUEST_ERROR" in entry for entry in logs))
+
+    def test_cuda_allocation_failure_has_actionable_message_without_cpu_fallback(self):
+        errors = []
+        answer, commands, _logs = self._run_fake_runtime(
+            returncode=1,
+            stderr="failed to fit params to free device memory: n_gpu_layers already set by user to 999, abort",
+            model_name="Qwen3-Coder-30B-A3B-Q3_K_M",
+            error_sink=errors,
+        )
+        self.assertIsNone(answer)
+        self.assertIn("выберите более лёгкую GGUF", errors[0])
+        self.assertIn("не переводились на CPU", errors[0])
+        self.assertEqual(commands[0][commands[0].index("-ngl") + 1], "999")
 
 
 class TkWorkflowTests(unittest.TestCase):
