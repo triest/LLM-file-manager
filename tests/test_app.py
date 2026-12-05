@@ -536,5 +536,96 @@ class TkWorkflowTests(unittest.TestCase):
             app._APP_LOGGER = None
 
 
+class CursorEditorTests(unittest.TestCase):
+    def test_symbol_parser_finds_python_definitions(self):
+        symbols = app.App._parse_cursor_symbols(
+            "sample.py", "class Worker:\n    def run(self):\n        pass\n"
+        )
+        self.assertIn((1, "class", "Worker"), symbols)
+        self.assertIn((2, "function", "run"), symbols)
+
+    def test_editor_save_preserves_newlines_and_creates_backup(self):
+        import tkinter as tk
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            appdata = root / "appdata"
+            appdata.mkdir()
+            project = root / "project"
+            project.mkdir()
+            source = project / "sample.py"
+            source.write_bytes(b"first\r\nsecond")
+            original_handlers = list(logging.getLogger("local_file_manager").handlers)
+            app._APP_LOGGER = None
+            try:
+                with patch.object(app, "app_data", return_value=appdata), \
+                     patch.object(file_data, "app_data", return_value=appdata), \
+                     patch.object(app, "discover_model_files", return_value={}), \
+                     patch.object(app.App, "_ensure_runtime", lambda _self: None):
+                    window = app.App()
+                    try:
+                        window.withdraw()
+                        window.chat_project_dirs = [str(project)]
+                        window.open_cursor_file(source)
+                        key = str(source.resolve())
+                        record = window.cursor_open_files[key]
+                        record["editor"].insert("end-1c", " changed")
+                        window.update()
+                        self.assertTrue(record.get("dirty"))
+                        window.save_cursor_file()
+                        self.assertEqual(source.read_bytes(), b"first\r\nsecond changed")
+                        backups = list(project.glob("sample.py.backup-*"))
+                        self.assertEqual(len(backups), 1)
+                        self.assertEqual(backups[0].read_bytes(), b"first\r\nsecond")
+                        self.assertFalse(record.get("dirty"))
+                    finally:
+                        window.index.db.close()
+                        window.destroy()
+            finally:
+                logger = logging.getLogger("local_file_manager")
+                for handler in list(logger.handlers):
+                    if handler not in original_handlers:
+                        logger.removeHandler(handler)
+                        handler.close()
+                app._APP_LOGGER = None
+
+    def test_editor_refuses_file_outside_connected_projects(self):
+        import tkinter as tk
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            appdata = base / "appdata"
+            appdata.mkdir()
+            project = base / "project"
+            project.mkdir()
+            outside = base / "private.txt"
+            outside.write_text("private", encoding="utf-8")
+            original_handlers = list(logging.getLogger("local_file_manager").handlers)
+            app._APP_LOGGER = None
+            try:
+                with patch.object(app, "app_data", return_value=appdata), \
+                     patch.object(file_data, "app_data", return_value=appdata), \
+                     patch.object(app, "discover_model_files", return_value={}), \
+                     patch.object(app.App, "_ensure_runtime", lambda _self: None), \
+                     patch.object(app.messagebox, "showwarning") as warning:
+                    window = app.App()
+                    try:
+                        window.withdraw()
+                        window.chat_project_dirs = [str(project)]
+                        window.open_cursor_file(outside)
+                        self.assertNotIn(str(outside.resolve()), window.cursor_open_files)
+                        warning.assert_called_once()
+                    finally:
+                        window.index.db.close()
+                        window.destroy()
+            finally:
+                logger = logging.getLogger("local_file_manager")
+                for handler in list(logger.handlers):
+                    if handler not in original_handlers:
+                        logger.removeHandler(handler)
+                        handler.close()
+                app._APP_LOGGER = None
+
+
 if __name__ == "__main__":
     unittest.main()
