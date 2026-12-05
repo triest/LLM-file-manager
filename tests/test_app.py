@@ -310,6 +310,35 @@ class ContextTests(unittest.TestCase):
         self.assertIn("The user asks", reasoning)
         self.assertEqual(final, "READY")
 
+    def test_unmarked_qwen4_russian_monologue_is_not_shown_as_final_answer(self):
+        response = (
+            "Пользователь просит найти презентацию по мотопоходу. У меня нет прямого доступа к диску. "
+            "Нужно честно сказать, что я не могу выполнить поиск по диску и предложить варианты.\n\n"
+            "Отвечу на русском, кратко, предложу варианты.\n\n"
+            "Стоит уточнить: у меня нет инструмента поиска. Значит, нужно попросить список файлов или путь."
+        )
+        final, reasoning = app.split_model_reasoning(response, "Найди презентацию по мотопоходу")
+        self.assertEqual(final, "")
+        self.assertEqual(reasoning, response)
+
+    def test_saved_chat_reasoning_migration_is_safe_and_idempotent(self):
+        legacy = (
+            "The user asks in Russian. I should respond briefly.\n\nAnswer: 4"
+        )
+        history = [
+            {"role": "user", "content": "Сколько будет 2+2?"},
+            {"role": "assistant", "content": legacy},
+            {"role": "assistant", "content": "Нашёл файлы в проиндексированных папках: x.txt", "kind": "result"},
+        ]
+        changed, replacements = app.migrate_saved_chat_reasoning(history)
+        self.assertTrue(changed)
+        self.assertEqual(history[1]["content"], "4")
+        self.assertIn("The user asks", history[1]["reasoning"])
+        self.assertEqual(replacements[legacy], "4")
+        self.assertEqual(history[2]["content"], "Нашёл файлы в проиндексированных папках: x.txt")
+        changed_again, _replacements = app.migrate_saved_chat_reasoning(history)
+        self.assertFalse(changed_again)
+
     def test_qwen4_plain_exact_reply_announcement_separates_monologue(self):
         response = ("The user asks for an exact token. I should follow the request.\n\n"
                     "I'll respond with exactly that string.QWEN4_CUDA_OK")
@@ -638,6 +667,23 @@ class TkWorkflowTests(unittest.TestCase):
                 try:
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
+                    legacy_response = "The user asks in Russian. I should answer simply.\n\nAnswer: 4"
+                    legacy_chat = {
+                        "id": "legacy-reasoning-chat", "title": "Старый чат", "history": [
+                            {"role": "user", "content": "Сколько будет 2+2?"},
+                            {"role": "assistant", "content": legacy_response},
+                        ],
+                        "attachments": [], "mode": "Обычный чат", "last_answer": legacy_response,
+                    }
+                    window.chats.append(legacy_chat)
+                    window._activate_chat(legacy_chat["id"])
+                    self.assertEqual(window.chat_history[-1]["content"], "4")
+                    self.assertIn("The user asks", window.chat_history[-1]["reasoning"])
+                    self.assertEqual(window.last_assistant_answer, "4")
+                    persisted = json.loads((data / "chats.json").read_text(encoding="utf-8"))
+                    migrated = next(chat for chat in persisted if chat["id"] == legacy_chat["id"])
+                    self.assertEqual(migrated["history"][-1]["content"], "4")
+                    self.assertEqual(migrated["last_answer"], "4")
                     window.chat_history = [{"role": "assistant", "content": "READY"}]
                     window._render_chat()
                     self.assertIn("Ответ", window.chat_display.get("1.0", "end"))
@@ -658,6 +704,19 @@ class TkWorkflowTests(unittest.TestCase):
                     rendered = window.chat_display.get("1.0", "end")
                     self.assertIn("Статус", rendered)
                     self.assertNotIn("Ответ", rendered)
+                    window.chat_history = []
+                    window.new_chat()
+                    unmarked = (
+                        "Пользователь просит найти файл. У меня нет прямого доступа к диску. "
+                        "Отвечу на русском. Стоит уточнить: у меня нет инструмента поиска."
+                    )
+                    window._chat_done(unmarked, "chat", None, None,
+                                      request_chat_id=window.active_chat_id,
+                                      user_request="Найди презентацию")
+                    rendered = window.chat_display.get("1.0", "end")
+                    self.assertIn("Размышления модели", rendered)
+                    self.assertIn("Модель не сформировала отдельный ответ", rendered)
+                    self.assertIn(unmarked, rendered)
                     window.chat_history = []
                     self.assertEqual(window.context_var.get(), "65 536")
                     window.context_var.set("16 384")

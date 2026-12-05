@@ -533,6 +533,16 @@ def split_model_reasoning(answer: str, user_request: str | None = None) -> tuple
             if prefix and prefix[-1] in ".!?;:":
                 reasoning.append(prefix)
                 text = token
+    # Some Qwen4 builds ignore channel tags and emit only a self-referential
+    # monologue. When both user-narration and response-planning cues are present,
+    # do not present that text as a user-facing answer.
+    if not reasoning and not answer_headings and re.search(
+        r"(?is)^\s*(?:the user\s+(?:asks|wants|requested)|пользователь\s+(?:просит|спрашивает|хочет)).*"
+        r"(?:i should|i need to|i'll respond|i will respond|let me|отвечу\s+на|мне нужно|нужно\s+(?:честно\s+)?(?:сказать|ответить)|стоит\s+уточнить)",
+        text,
+    ):
+        reasoning.append(text)
+        text = ""
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)
 
@@ -552,6 +562,29 @@ def chat_message_kind(message: dict) -> str:
                            "Изображение сгенерировано локально")):
         return "result"
     return "answer"
+
+def migrate_saved_chat_reasoning(history: list[dict]) -> tuple[bool, dict[str, str]]:
+    """Move recognized reasoning out of legacy assistant messages in place."""
+    changed = False
+    replacements = {}
+    last_user_request = ""
+    for message in history:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user":
+            last_user_request = str(message.get("content", ""))
+            continue
+        if message.get("role") != "assistant" or message.get("reasoning") or chat_message_kind(message) != "answer":
+            continue
+        original = str(message.get("content", ""))
+        final, reasoning = split_model_reasoning(original, last_user_request)
+        if not reasoning:
+            continue
+        message["content"] = final or "Модель не сформировала отдельный ответ. Попробуйте переформулировать запрос."
+        message["reasoning"] = reasoning
+        replacements[original] = message["content"]
+        changed = True
+    return changed, replacements
 
 def goal_mode_instructions(goal: str = "") -> str:
     """Build persistent, task-agnostic instructions for goal-oriented chats."""
@@ -2225,7 +2258,16 @@ class App(tk.Tk):
         if not chat: return
         was_unread = bool(chat.get("unread")); chat["unread"] = False
         if was_unread: self._write_chats()
-        self.active_chat_id = chat_id; self.chat_history = list(chat.get("history", []))
+        self.active_chat_id = chat_id
+        saved_history = chat.get("history", [])
+        self.chat_history = list(saved_history) if isinstance(saved_history, list) else []
+        migrated_reasoning, answer_replacements = migrate_saved_chat_reasoning(self.chat_history)
+        if migrated_reasoning:
+            chat["history"] = self.chat_history
+            previous_answer = str(chat.get("last_answer", ""))
+            if previous_answer in answer_replacements:
+                chat["last_answer"] = answer_replacements[previous_answer]
+            self._write_chats()
         self._clear_cursor_search_results()
         self.chat_attachments = list(chat.get("attachments", [])); saved_mode = chat.get("mode", "Обычный чат")
         self.mcp_mode_var.set(bool(chat.get("mcp_mode", False)))
@@ -3005,8 +3047,11 @@ class App(tk.Tk):
         self.status.set("Ответ получен от локальной модели")
         final_answer, reasoning = split_model_reasoning(answer, user_request)
         if not final_answer:
-            self._chat_error("Модель завершила рассуждение, но не вернула финальный ответ. Уточните запрос и попробуйте ещё раз.", request_chat_id)
-            return
+            if reasoning and purpose != "edit":
+                final_answer = "Модель не сформировала отдельный ответ. Попробуйте переформулировать запрос."
+            else:
+                self._chat_error("Модель завершила рассуждение, но не вернула финальный ответ. Уточните запрос и попробуйте ещё раз.", request_chat_id)
+                return
         if purpose != "edit" and request_chat_id and request_chat_id != self.active_chat_id:
             chat = next((item for item in self.chats if item.get("id") == request_chat_id), None)
             if chat is not None:
