@@ -81,14 +81,13 @@ class TextAndSearchTests(unittest.TestCase):
             second.write_bytes(b"second shard")
             browser_stub.write_bytes(b"partial")
             incomplete.write_bytes(b"partial")
-            with patch.object(app, "lmstudio_model_dir", return_value=None):
-                found = app.discover_model_files(root)
+            found = app.discover_model_files(root)
             self.assertEqual(found, {"Qwen4-35B-A3B-UD-IQ3_XXS": first.resolve()})
             self.assertEqual(app.discover_model_files(second), {})
             self.assertIsNone(app.gguf_model_entry(browser_stub))
             self.assertIsNone(app.gguf_model_entry(incomplete))
 
-    def test_model_discovery_includes_lmstudio_download_folder(self):
+    def test_model_discovery_stays_inside_selected_model_folder(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             app_home = root / "home"
@@ -101,7 +100,18 @@ class TextAndSearchTests(unittest.TestCase):
             settings.write_text(json.dumps({"downloadsFolder": str(downloads)}), encoding="utf-8")
             with patch.object(app.Path, "home", return_value=app_home):
                 found = app.discover_model_files(root / "selected-models")
-            self.assertEqual(found, {"coder": model.resolve()})
+            self.assertEqual(found, {})
+
+    def test_model_paths_are_restricted_to_n_drive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            external_model = Path(directory) / "external.gguf"
+            external_model.write_bytes(b"not a real model")
+            with self.assertRaisesRegex(ValueError, "диске N:"):
+                app.resolve_model_path(directory, "external")
+            with self.assertRaisesRegex(ValueError, "Файл GGUF-модели"):
+                app.resolve_model_path(r"N:\LLM-Models", str(external_model))
+        accepted = app._require_n_drive_model_path(r"N:\LLM-Models")
+        self.assertEqual(accepted.drive.upper(), "N:")
 
 
 class ContextTests(unittest.TestCase):

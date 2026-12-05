@@ -145,12 +145,8 @@ def discover_model_files(models_dir: str | Path) -> dict[str, Path]:
             if len(relative) >= 3:
                 label = "/".join(relative[2:-1]) + ":" + relative[-1]
                 found[label] = blob.resolve()
-    search_roots = [root]
-    lmstudio_root = lmstudio_model_dir()
-    if lmstudio_root and lmstudio_root != root.resolve(): search_roots.append(lmstudio_root)
-    for search_root in search_roots:
-        if not search_root.is_dir(): continue
-        for model_path in search_root.rglob("*.gguf"):
+    if root.is_dir():
+        for model_path in root.rglob("*.gguf"):
             entry = gguf_model_entry(model_path)
             if entry: found.setdefault(*entry)
     return dict(sorted(found.items(), key=lambda item: item[0].casefold()))
@@ -167,26 +163,28 @@ def gguf_model_entry(model_path: str | Path):
         label = path.stem
     return label, path.resolve()
 
-def lmstudio_model_dir(settings_path: str | Path | None = None) -> Path | None:
-    """Read LM Studio's local download directory without using its runtime or APIs."""
-    settings = Path(settings_path) if settings_path else Path.home() / ".lmstudio" / "settings.json"
-    try:
-        downloads = json.loads(settings.read_text(encoding="utf-8")).get("downloadsFolder", "")
-        folder = Path(downloads).expanduser() if isinstance(downloads, str) and downloads.strip() else None
-        return folder.resolve() if folder and folder.is_dir() else None
-    except (OSError, ValueError, TypeError):
-        return None
+def _require_n_drive_model_path(path: str | Path, description="Папка моделей") -> Path:
+    """Keep every selectable/inferred GGUF model on the user's required N: drive."""
+    candidate = Path(path).expanduser().resolve()
+    if candidate.drive.upper() != "N:":
+        raise ValueError(f"{description} должна находиться на диске N:. Укажите путь вида N:\\LLM-Models.")
+    return candidate
 
 def resolve_model_path(models_dir: str | Path, model: str) -> Path:
-    root = Path(models_dir).expanduser()
+    root = _require_n_drive_model_path(models_dir)
     direct = Path(model).expanduser()
-    if direct.is_file() and direct.suffix.lower() == ".gguf": return direct.resolve()
+    if direct.is_file() and direct.suffix.lower() == ".gguf":
+        direct = _require_n_drive_model_path(direct, "Файл GGUF-модели")
+        return direct.resolve()
     catalog = discover_model_files(root)
     if model in catalog: return catalog[model]
     try:
         saved = json.loads((app_data() / "config.json").read_text(encoding="utf-8"))
         for item in saved.get("model_files", []):
             candidate = Path(item).expanduser()
+            if candidate.is_file() and candidate.suffix.lower() == ".gguf":
+                try: candidate = _require_n_drive_model_path(candidate, "Файл GGUF-модели")
+                except ValueError: continue
             entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
             if entry and entry[0] == model: return entry[1]
     except (OSError, ValueError, TypeError, AttributeError): pass
@@ -607,11 +605,19 @@ class App(tk.Tk):
         self._configure_styles()
         self.title(APP_NAME); self.geometry("1180x760"); self.minsize(900, 600)
         self.config_data = read_config(); self.index = Index(); self.events = queue.Queue(); self.rows = []
-        self.model_dir_var = tk.StringVar(value=self.config_data.get("model_dir") or str(DEFAULT_MODELS_DIR))
+        configured_model_dir = Path(self.config_data.get("model_dir") or DEFAULT_MODELS_DIR)
+        try: configured_model_dir = _require_n_drive_model_path(configured_model_dir)
+        except ValueError:
+            configured_model_dir = DEFAULT_MODELS_DIR
+            self.config_data["model_dir"] = str(DEFAULT_MODELS_DIR)
+            write_config(self.config_data)
+        self.model_dir_var = tk.StringVar(value=str(configured_model_dir))
         self.model = tk.StringVar(value=self.config_data.get("model", "qwen2.5:7b"))
         self.model_catalog = discover_model_files(self.model_dir_var.get())
         for item in self.config_data.get("model_files", []):
             candidate = Path(item).expanduser()
+            try: candidate = _require_n_drive_model_path(candidate, "Файл GGUF-модели")
+            except ValueError: continue
             entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
             if entry: self.model_catalog.setdefault(*entry)
         if self.model_catalog and self.model.get() not in self.model_catalog:
@@ -900,13 +906,24 @@ class App(tk.Tk):
     def _select_model_from_files(self):
         files = filedialog.askopenfilenames(title="Добавить модели GGUF", filetypes=[("Модели GGUF", "*.gguf"), ("Все файлы", "*.*")])
         if not files: return
+        selected = []
+        rejected = []
+        for item in files:
+            if Path(item).suffix.lower() != ".gguf": continue
+            try: selected.append(_require_n_drive_model_path(item, "Файл GGUF-модели"))
+            except ValueError: rejected.append(item)
+        if rejected:
+            messagebox.showinfo(APP_NAME, "Модели вне диска N: пропущены. Храните GGUF только в N:\\LLM-Models.")
+        if not selected:
+            messagebox.showerror(APP_NAME, "Выберите GGUF-файл, расположенный на диске N:.")
+            return
         # Keep several user-selected files in the catalog without copying them.
-        self.model_catalog.update({Path(item).stem: Path(item).resolve() for item in files if Path(item).suffix.lower() == ".gguf"})
-        remembered = set(self.config_data.get("model_files", [])); remembered.update(str(Path(item).resolve()) for item in files if Path(item).suffix.lower() == ".gguf")
+        self.model_catalog.update({item.stem: item for item in selected})
+        remembered = set(self.config_data.get("model_files", [])); remembered.update(str(item) for item in selected)
         self.config_data["model_files"] = sorted(remembered, key=str.casefold); write_config(self.config_data)
         self._set_model_choices(self.model_catalog)
-        if files:
-            self.model.set(Path(files[0]).stem); self._model_changed()
+        if selected:
+            self.model.set(selected[0].stem); self._model_changed()
     def _build_cursor_tab(self):
         tab = self.cursor_tab
         tab.columnconfigure(0, weight=1); tab.rowconfigure(1, weight=1)
@@ -1764,10 +1781,14 @@ class App(tk.Tk):
             self.after(0, finish)
         threading.Thread(target=work, daemon=True).start()
     def choose_model_dir(self):
-        initial = self.model_dir_var.get() if Path(self.model_dir_var.get()).is_dir() else str(Path.home())
+        current = Path(self.model_dir_var.get())
+        initial = str(current) if current.drive.upper() == "N:" and current.is_dir() else str(DEFAULT_MODELS_DIR)
         folder = filedialog.askdirectory(title="Выберите папку локальных моделей", initialdir=initial)
         if not folder: return
-        self.model_dir_var.set(str(Path(folder).resolve()))
+        try: model_dir = _require_n_drive_model_path(folder).resolve()
+        except ValueError as error:
+            messagebox.showerror(APP_NAME, str(error)); return
+        self.model_dir_var.set(str(model_dir))
         self.config_data["model_dir"] = self.model_dir_var.get(); write_config(self.config_data)
         self.check_models()
     def add_folder(self):
@@ -1822,6 +1843,11 @@ class App(tk.Tk):
         except OSError as e: messagebox.showerror(APP_NAME, str(e))
     def check_models(self):
         folder = self.model_dir_var.get().strip()
+        try: folder = str(_require_n_drive_model_path(folder).resolve())
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        self.model_dir_var.set(folder)
         self.config_data.update({"model_dir": folder, "model": self.model.get()}); write_config(self.config_data)
         self.status.set("Сканирую каталог локальных GGUF-моделей…")
         def work():
@@ -1832,6 +1858,8 @@ class App(tk.Tk):
         self.model_catalog = dict(names)
         for item in self.config_data.get("model_files", []):
             candidate = Path(item).expanduser()
+            try: candidate = _require_n_drive_model_path(candidate, "Файл GGUF-модели")
+            except ValueError: continue
             entry = gguf_model_entry(candidate) if candidate.is_file() and candidate.suffix.lower() == ".gguf" else None
             if entry: self.model_catalog.setdefault(*entry)
         choices = tuple(self.model_catalog)
