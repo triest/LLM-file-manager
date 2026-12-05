@@ -514,6 +514,16 @@ def split_model_reasoning(answer: str, user_request: str | None = None) -> tuple
             repeated_token = re.fullmatch(r"([^\W\d_][\w'-]{1,})(?:\.\1)+", text, re.IGNORECASE)
             if repeated_token:
                 text = repeated_token.group(1)
+    # Qwen4 can append its integer answer a second time after a period, even
+    # when asked for one integer (for example: ``17 × 23 = 391.391``). Only
+    # collapse this exact duplicate when the request explicitly requires an
+    # integer; a genuine decimal answer remains untouched.
+    if re.search(r"(?i)(?:\binteger\b|\bwhole\s+number\b|цел(?:ое|ым)\s+числ)", str(user_request or "")):
+        repeated_integer = re.fullmatch(r"(?s).*?=\s*(-?\d+)\.\1[.!]?", text)
+        if repeated_integer is None:
+            repeated_integer = re.fullmatch(r"(-?\d+)\.\1[.!]?", text)
+        if repeated_integer:
+            text = repeated_integer.group(1)
     # Qwen4 may omit all channel markers but quote a short exact-output request
     # while reasoning, then repeat it as the final unpunctuated suffix. Only
     # split this when the prefix also contains clear self-analysis language.

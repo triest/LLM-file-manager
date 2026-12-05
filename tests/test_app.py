@@ -399,6 +399,15 @@ class ContextTests(unittest.TestCase):
         ordinary = "The token QWEN4_CUDA_OK is useful. QWEN4_CUDA_OK"
         self.assertEqual(app.split_model_reasoning(ordinary, "QWEN4_CUDA_OK"), (ordinary, ""))
 
+    def test_integer_only_request_collapses_qwen_repeated_numeric_suffix(self):
+        response = "17 × 23 = 391.391"
+        self.assertEqual(
+            app.split_model_reasoning(response, "Вычисли 17 × 23. Выведи одно целое число."),
+            ("391", ""),
+        )
+        self.assertEqual(app.split_model_reasoning("1.5", "Ответь десятичным числом."), ("1.5", ""))
+        self.assertEqual(app.split_model_reasoning("1.1", "Ответь целым числом."), ("1", ""))
+
     def test_chat_message_kind_distinguishes_answers_from_app_messages(self):
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "READY"}), "answer")
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Ошибка локальной модели:\nCUDA"}), "error")
