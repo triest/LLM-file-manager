@@ -87,7 +87,45 @@ class TextAndSearchTests(unittest.TestCase):
                     self.assertEqual(len(rows), 1)
                     self.assertIn("контракт.txt", rows[0][1])
                     self.assertEqual(index.counts()[0], 1)
-                    self.assertTrue(progress[-1].startswith("Индексация завершена"))
+                    self.assertTrue(progress[-1].startswith("Сканирование завершено"))
+                finally:
+                    index.db.close()
+
+    def test_index_reports_progress_for_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "selected"; root.mkdir()
+            (root / "one.txt").write_text("hello", encoding="utf-8")
+            data = Path(directory) / "data"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(root)], lambda _message: None)
+                    progress = []
+                    result = index.scan([str(root)], progress.append, progress_interval=1)
+                    self.assertEqual(result, {"visited": 1, "updated": 0, "cancelled": False})
+                    self.assertIn("Проверено файлов: 1", progress[0])
+                    self.assertIn("завершено", progress[-1])
+                finally:
+                    index.db.close()
+
+    def test_index_scan_can_be_cancelled_between_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "selected"; root.mkdir()
+            for name in ("one.txt", "two.txt", "three.txt"):
+                (root / name).write_text(name, encoding="utf-8")
+            data = Path(directory) / "data"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index(); cancel = threading.Event(); progress = []
+                try:
+                    def report(message):
+                        progress.append(message)
+                        if message.startswith("Проверено файлов: 1"):
+                            cancel.set()
+                    result = index.scan([str(root)], report, cancel, progress_interval=1)
+                    self.assertTrue(result["cancelled"])
+                    self.assertEqual(result["visited"], 1)
+                    self.assertTrue(progress[-1].startswith("Сканирование остановлено"))
+                    self.assertEqual(index.counts()[0], 1)
                 finally:
                     index.db.close()
 
@@ -670,6 +708,23 @@ class TkWorkflowTests(unittest.TestCase):
                 try:
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
+                    scan_started = threading.Event()
+                    def blocked_scan(_folders, progress, cancel_event):
+                        scan_started.set()
+                        cancel_event.wait(2)
+                        progress("Сканирование остановлено. Проверено файлов: 0; обновлено: 0")
+                    window.config_data["folders"] = [temp.name]
+                    with patch.object(window.index, "scan", side_effect=blocked_scan) as scan_mock:
+                        window.scan()
+                        self.assertTrue(scan_started.wait(1))
+                        self.assertEqual(window.scan_button.label, "Остановить")
+                        window.scan()
+                        self.assertTrue(window.scan_cancel_event.is_set())
+                        self.assertEqual(scan_mock.call_count, 1)
+                        window.scan_thread.join(2)
+                        self.assertFalse(window.scan_thread.is_alive())
+                        window._poll()
+                        self.assertEqual(window.scan_button.label, "Сканировать")
                     legacy_response = "The user asks in Russian. I should answer simply.\n\nAnswer: 4"
                     legacy_chat = {
                         "id": "legacy-reasoning-chat", "title": "Старый чат", "history": [

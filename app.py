@@ -864,6 +864,7 @@ class App(tk.Tk):
         self._configure_styles()
         self.title(APP_NAME); self.geometry("1180x760"); self.minsize(900, 600)
         self.config_data = read_config(); self.index = Index(); self.events = queue.Queue(); self.rows = []
+        self.scan_thread = None; self.scan_cancel_event = None; self.scan_button = None
         configured_model_dir = Path(self.config_data.get("model_dir") or DEFAULT_MODELS_DIR)
         try: configured_model_dir = _require_n_drive_model_path(configured_model_dir)
         except ValueError:
@@ -956,7 +957,8 @@ class App(tk.Tk):
         RoundedButton(bar, text="Добавить папку", command=self.add_folder, style="Topbar.TButton").grid(row=0, column=3, padx=3)
         RoundedButton(bar, text="Весь компьютер", command=self.add_all_local_drives, style="Topbar.TButton").grid(row=0, column=4, padx=3)
         RoundedButton(bar, text="Убрать", command=self.remove_folder, style="Topbar.TButton").grid(row=0, column=5, padx=3)
-        RoundedButton(bar, text="Сканировать", command=self.scan, style="Accent.TButton").grid(row=0, column=6, padx=(4, 0))
+        self.scan_button = RoundedButton(bar, text="Сканировать", command=self.scan, style="Accent.TButton")
+        self.scan_button.grid(row=0, column=6, padx=(4, 0))
         RoundedButton(bar, text="Журнал", command=self.open_app_log, style="Topbar.TButton").grid(row=0, column=7, padx=(5, 0))
         self.main_notebook = ttk.Notebook(self); self.main_notebook.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0,10))
         self.files_tab = ttk.Frame(self.main_notebook); self.chat_tab = ttk.Frame(self.main_notebook); self.cursor_tab = ttk.Frame(self.main_notebook); self.mcp_tab = ttk.Frame(self.main_notebook)
@@ -1977,6 +1979,7 @@ class App(tk.Tk):
         if not selection: return
         path, line = self.cursor_search_hits[selection[0]]; self.open_cursor_file(path, line)
     def _close_app(self):
+        if self._closing: return
         for record in list(self.cursor_open_files.values()):
             if not record.get("dirty"): continue
             self.cursor_editor_tabs.select(record["frame"]); self._cursor_editor_tab_changed()
@@ -1986,6 +1989,18 @@ class App(tk.Tk):
                 self.save_cursor_file()
                 if record.get("dirty"): return
         self._closing = True
+        if self.scan_cancel_event is not None:
+            self.scan_cancel_event.set()
+        if self.scan_thread is not None and self.scan_thread.is_alive():
+            self.status.set("Останавливаю сканирование перед закрытием…")
+            self.after(100, self._finish_close)
+            return
+        self._finish_close()
+    def _finish_close(self):
+        if self.scan_thread is not None and self.scan_thread.is_alive():
+            try: self.after(100, self._finish_close)
+            except tk.TclError: pass
+            return
         stop_local_inference()
         with self._mcp_clients_lock:
             mcp_clients = list(self._active_mcp_clients)
@@ -2092,16 +2107,34 @@ class App(tk.Tk):
         if folders:
             folders.pop(); write_config(self.config_data); self._refresh_folders(); self._refresh_results()
     def scan(self):
+        if self._closing: return
+        if self.scan_thread is not None and self.scan_thread.is_alive():
+            if self.scan_cancel_event is not None:
+                self.scan_cancel_event.set()
+                self.status.set("Останавливаю сканирование…")
+            return
         if not self.config_data["folders"]:
             messagebox.showinfo(APP_NAME, "Сначала добавьте папку, которую нужно индексировать."); return
-        self.status.set("Индексация запущена…")
-        threading.Thread(target=self.index.scan, args=(list(self.config_data["folders"]), self.events.put), daemon=True).start()
-    def _refresh_results(self):
+        self.scan_cancel_event = threading.Event()
+        cancel_event = self.scan_cancel_event
+        self.status.set("Сканирование запущено…")
+        if self.scan_button is not None: self.scan_button.configure(text="Остановить")
+        def run_scan():
+            try:
+                self.index.scan(list(self.config_data["folders"]), lambda message: self.events.put(("scan_progress", message)), cancel_event)
+            except Exception as error:
+                self.events.put(("scan_progress", f"Ошибка сканирования: {error}"))
+            finally:
+                self.events.put(("scan_done", None))
+        self.scan_thread = threading.Thread(target=run_scan, daemon=True)
+        self.scan_thread.start()
+    def _refresh_results(self, update_status=True):
         roots = self.config_data.get("folders", [])
         self.tree.delete(*self.tree.get_children()); self.rows = self.index.search(self.query.get(), roots=roots)
         for i, (path, name, ext, size, mtime, body) in enumerate(self.rows):
             self.tree.insert("", "end", iid=str(i), text=name, values=(ext or "файл", human_size(size), datetime.fromtimestamp(mtime).strftime("%d.%m.%Y %H:%M")))
-        count, size = self.index.counts(roots=roots); self.status.set(f"В индексе: {count} файлов ({human_size(size)}). Найдено: {len(self.rows)}")
+        count, size = self.index.counts(roots=roots)
+        if update_status: self.status.set(f"В индексе: {count} файлов ({human_size(size)}). Найдено: {len(self.rows)}")
     def selected(self):
         selection = self.tree.selection()
         return self.rows[int(selection[0])] if selection else None
@@ -3197,7 +3230,16 @@ class App(tk.Tk):
         text = tk.Text(win, wrap="word", padx=16, pady=16, background="#ffffff", foreground="#202123", borderwidth=0); text.pack(fill="both", expand=True); text.insert("1.0", answer); text.configure(state="disabled")
     def _poll(self):
         try:
-            while True: self.status.set(self.events.get_nowait()); self._refresh_results()
+            while True:
+                event = self.events.get_nowait()
+                if isinstance(event, tuple) and event[0] == "scan_progress":
+                    self.status.set(event[1]); self._refresh_results(update_status=False)
+                elif isinstance(event, tuple) and event[0] == "scan_done":
+                    self.scan_thread = None; self.scan_cancel_event = None
+                    if self.scan_button is not None: self.scan_button.configure(text="Сканировать")
+                    if not self._closing: self._refresh_results()
+                else:
+                    self.status.set(event); self._refresh_results()
         except queue.Empty: pass
         try: self._poll_after_id = self.after(500, self._poll)
         except tk.TclError: self._poll_after_id = None

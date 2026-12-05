@@ -310,32 +310,51 @@ class Index:
         with self.db:
             self.db.execute("CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, name TEXT, ext TEXT, size INTEGER, mtime REAL, body TEXT)")
 
-    def scan(self, folders: list[str], progress):
+    def scan(self, folders: list[str], progress, cancel_event=None, progress_interval=250):
         found = 0
+        visited = 0
+        cancelled = False
         for folder in folders:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
             base = Path(folder)
             if not base.is_dir(): continue
             for root, dirs, files in os.walk(base):
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
                 skip_dirs = {"$recycle.bin", "system volume information", ".git", "node_modules", "__pycache__",
                              "windows", "program files", "program files (x86)", "programdata"}
                 dirs[:] = [d for d in dirs if d.casefold() not in skip_dirs]
                 for filename in files:
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        break
+                    visited += 1
                     path = Path(root) / filename
                     try:
                         st = path.stat()
                         p = str(path.resolve())
                         with self.lock:
                             row = self.db.execute("SELECT size,mtime FROM files WHERE path=?", (p,)).fetchone()
-                        if row == (st.st_size, st.st_mtime): continue
+                        if row == (st.st_size, st.st_mtime):
+                            if visited % progress_interval == 0:
+                                progress(f"Проверено файлов: {visited}; обновлено: {found}")
+                            continue
                         # Keep metadata for every filename; avoid reading very large
                         # contents into the index or model context.
                         body = extract_text(path) if st.st_size <= 100_000_000 and path.suffix.lower() in SUPPORTED else ""
                         with self.lock, self.db:
                             self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (p, path.name, path.suffix.lower(), st.st_size, st.st_mtime, body))
                         found += 1
-                        if found % 30 == 0: progress(f"Проиндексировано: {found} новых или изменённых файлов")
+                        if visited % progress_interval == 0:
+                            progress(f"Проверено файлов: {visited}; обновлено: {found}")
                     except (OSError, PermissionError): continue
-        progress(f"Индексация завершена. Обновлено файлов: {found}")
+            if cancelled: break
+        state = "остановлено" if cancelled else "завершено"
+        progress(f"Сканирование {state}. Проверено файлов: {visited}; обновлено: {found}")
+        return {"visited": visited, "updated": found, "cancelled": cancelled}
 
     @staticmethod
     def _root_scope_sql(roots):
