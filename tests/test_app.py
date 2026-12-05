@@ -28,11 +28,11 @@ class TextAndSearchTests(unittest.TestCase):
         self.assertIn("мотопоходу", terms)
         self.assertIn("презентацию", terms)
 
-    def test_fixed_drive_discovery_excludes_network_and_removable_drives(self):
+    def test_local_drive_discovery_includes_removable_and_excludes_network_drives(self):
         class FakeKernel32:
             def GetLogicalDrives(self): return (1 << 2) | (1 << 3) | (1 << 4)
             def GetDriveTypeW(self, root): return {"C:\\": 3, "D:\\": 4, "E:\\": 2}[root]
-        self.assertEqual(app.local_fixed_drive_roots(FakeKernel32()), ["C:\\"])
+        self.assertEqual(app.local_drive_roots(FakeKernel32()), ["C:\\", "E:\\"])
 
     def test_index_search_and_relevant_results_are_limited_to_selected_roots(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -766,7 +766,7 @@ class TkWorkflowTests(unittest.TestCase):
 
                     window.config_data["folders"] = [str(Path(temp.name).resolve())]
                     drive_root = str(Path(temp.name).resolve().anchor)
-                    with patch.object(app, "local_fixed_drive_roots", return_value=[drive_root]), patch.object(window, "scan") as scan:
+                    with patch.object(app, "local_drive_roots", return_value=[drive_root]), patch.object(window, "scan") as scan:
                         window.add_all_local_drives()
                     self.assertEqual(window.config_data["folders"], [drive_root])
                     scan.assert_called_once_with()

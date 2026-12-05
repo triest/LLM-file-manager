@@ -90,14 +90,18 @@ def embedded_mcp_server_command(python_executable=None, app_path=None):
     script = Path(app_path or __file__).expanduser().resolve()
     return [str(executable.resolve()), str(script), "--mcp-server"]
 
-def local_fixed_drive_roots(kernel32=None) -> list[str]:
-    """Return local fixed-drive roots; skip removable and network volumes."""
+def local_drive_roots(kernel32=None) -> list[str]:
+    """Return mounted fixed and removable local-drive roots; skip network volumes."""
     if kernel32 is None:
         if os.name != "nt": return []
         kernel32 = ctypes.windll.kernel32
     mask = int(kernel32.GetLogicalDrives())
-    return [f"{chr(ord('A') + index)}:\\" for index in range(26)
-            if mask & (1 << index) and kernel32.GetDriveTypeW(f"{chr(ord('A') + index)}:\\") == 3]
+    roots = []
+    for index in range(26):
+        root = f"{chr(ord('A') + index)}:\\"
+        if mask & (1 << index) and kernel32.GetDriveTypeW(root) in {2, 3}:
+            roots.append(root)
+    return roots
 
 def stop_local_inference():
     """Stop active CUDA work and prevent queued requests from starting during shutdown."""
@@ -2026,7 +2030,7 @@ class App(tk.Tk):
         if folder and folder not in self.config_data["folders"]:
             self.config_data["folders"].append(folder); write_config(self.config_data); self._refresh_folders(); self._refresh_results()
     def add_all_local_drives(self):
-        roots = local_fixed_drive_roots()
+        roots = local_drive_roots()
         if not roots:
             messagebox.showinfo(APP_NAME, "Не удалось обнаружить локальные диски. Добавьте нужную папку вручную.")
             return

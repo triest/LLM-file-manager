@@ -5,7 +5,7 @@
 - This is a local-first Windows desktop app. The entry point is `app.py`; the GUI is native Tkinter. Do not add a web server, OpenServer, Ollama/LM Studio dependency, cloud model API, or remote indexing.
 - Keep launch, indexing, search, chat storage, and core document handling on Python's standard library. Optional format parsers must be imported lazily and fail with a useful message.
 - `CreateShortcut.ps1` creates the desktop and project shortcuts. Keep its launch target and working directory valid.
-- `Index`, `extract_text`, and related helpers store/index content only in `%APPDATA%\LocalFileManager`. Search is restricted to folders the user selected; the explicit «Весь компьютер» action selects all fixed local drives before indexing them. Whole-computer scans skip Windows, Program Files, ProgramData, .git, node_modules, and __pycache__; files larger than 100 MB contribute filename metadata only. Do not send whole project trees or indexed contents to remote services.
+- `Index`, `extract_text`, and related helpers store/index content only in `%APPDATA%\LocalFileManager`. Search is restricted to folders the user selected; the explicit «Весь компьютер» action selects all connected fixed and removable local drives before indexing them. Network shares are never included implicitly. Whole-computer scans skip Windows, Program Files, ProgramData, .git, node_modules, and __pycache__; files larger than 100 MB contribute filename metadata only. Do not send whole project trees or indexed contents to remote services.
 - `README.md` describes user-visible behavior. Update it with every feature or behavior change and keep it consistent with the implementation.
 
 ## User data and file safety
@@ -28,7 +28,7 @@
 
 ## Supported workflows
 
-- **Files and Search:** explicit folder selection plus one-click selection of all local fixed drives; local indexing and filename/content search scoped to the selected roots; keyboard-layout-aware Russian search; preview/open; integrated chat; selected-result prompt context; proposed organization only; reviewed edit diff and confirmation.
+- **Files and Search:** explicit folder selection plus one-click selection of all connected fixed and removable local drives; local indexing and filename/content search scoped to the selected roots; keyboard-layout-aware Russian search; preview/open; integrated chat; selected-result prompt context; proposed organization only; reviewed edit diff and confirmation.
 - **Chat:** saved local chats; model selector; attachments; selected working folder; explicit save destination for model output; ordinary and goal modes; context trimming and overflow explanation.
 - **MCP and computer tools:** local stdio client and server; the built-in per-chat Windows control toggle is off by default and launches a console-Python server automatically; every app-mediated tool call is shown and confirmed; selected-root file operations, reviewed edits, scoped shell-free project commands, Windows screenshot/mouse/keyboard tools; screenshot data goes only to the local model and is temporary.
 - **Cursor:** multiple connected project roots and chat-specific workspace state; multi-file editor tabs; line numbers and highlighting; find/replace and go-to-line; local project search; definition/usages navigation; optional PHP `php -l`; reviewed LLM completion and separate save.
