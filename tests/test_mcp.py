@@ -248,6 +248,8 @@ class MCPChatWorkflowTests(unittest.TestCase):
             with patch.object(app, "app_data", return_value=data), \
                  patch.object(file_data, "app_data", return_value=data), \
                  patch.object(app, "discover_model_files", return_value={}), \
+                 patch.object(app, "resolve_model_path", return_value=Path(directory) / "model.gguf"), \
+                 patch.object(app, "resolve_multimodal_projector", return_value=Path(directory) / "mmproj.gguf"), \
                  patch.object(app.App, "_ensure_runtime", lambda _self: None), \
                  patch.object(app, "local_chat", side_effect=fake_chat), \
                  patch.object(app, "MCPStdioClient", FakeMCPClient), \
@@ -279,6 +281,72 @@ class MCPChatWorkflowTests(unittest.TestCase):
                 finally:
                     window.index.db.close()
                     window.destroy()
+
+    def test_computer_tools_work_without_manual_mcp_server_setup(self):
+        class FakeMCPClient:
+            called = []
+            commands = []
+            def __init__(self, command): self.commands.append(command)
+            def list_tools(self):
+                return [
+                    {"name": "computer_press_keys", "description": "Нажать одобренные клавиши", "inputSchema": {"type": "object", "properties": {"keys": {"type": "array"}}}},
+                    {"name": "list_allowed_folders", "description": "Этот посторонний инструмент не должен подключиться", "inputSchema": {"type": "object", "properties": {}}},
+                ]
+            def call_tool(self, name, arguments):
+                self.called.append((name, arguments))
+                return {"content": [{"type": "text", "text": "Клавиши нажаты после подтверждения."}]}
+            def close(self): pass
+
+        class FakeChat:
+            def __init__(self): self.calls = []
+            def __call__(self, _directory, _model, messages, **_kwargs):
+                self.calls.append([dict(message) for message in messages])
+                if len(self.calls) == 1:
+                    return json.dumps({"mcp_call": {"server": "Встроенное управление компьютером", "tool": "computer_press_keys", "arguments": {"keys": ["CTRL", "L"]}}}, ensure_ascii=False)
+                return "Готово."
+
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            fake_chat = FakeChat(); FakeMCPClient.called = []; FakeMCPClient.commands = []
+            with patch.object(app, "app_data", return_value=data), \
+                 patch.object(file_data, "app_data", return_value=data), \
+                 patch.object(app, "discover_model_files", return_value={}), \
+                 patch.object(app, "resolve_model_path", return_value=Path(directory) / "model.gguf"), \
+                 patch.object(app, "resolve_multimodal_projector", return_value=Path(directory) / "mmproj.gguf"), \
+                 patch.object(app.App, "_ensure_runtime", lambda _self: None), \
+                 patch.object(app, "local_chat", side_effect=fake_chat), \
+                 patch.object(app, "MCPStdioClient", FakeMCPClient), \
+                 patch.object(app.messagebox, "askyesno", return_value=True) as approval, \
+                 patch.object(app.messagebox, "showerror"), \
+                 patch.object(app, "log_event"):
+                window = app.App(); window.withdraw()
+                try:
+                    window.config_data["mcp_servers"] = []
+                    window.new_chat()
+                    self.assertFalse(window.computer_tools_var.get())
+                    window.computer_tools_var.set(True); window._computer_tools_changed()
+                    window._run_chat([{"role": "system", "content": "system"}, {"role": "user", "content": "Открой адрес"}], "chat")
+                    def finish_when_idle():
+                        if window.chat_busy: window.after(20, finish_when_idle)
+                        else: window.quit()
+                    window.after(20, finish_when_idle); window.mainloop()
+                    self.assertFalse(window.chat_busy)
+                    self.assertEqual(FakeMCPClient.called, [("computer_press_keys", {"keys": ["CTRL", "L"]})])
+                    self.assertIn("--mcp-server", FakeMCPClient.commands[0])
+                    self.assertEqual(approval.call_count, 1)
+                    catalog = next(message["content"] for message in fake_chat.calls[0] if message.get("role") == "system" and "Доступны инструменты" in message["content"])
+                    self.assertIn("computer_press_keys", catalog)
+                    self.assertNotIn("list_allowed_folders", catalog)
+                    self.assertIn("Клавиши нажаты после подтверждения", fake_chat.calls[1][-1]["content"])
+                    active_chat = next(chat for chat in window.chats if chat["id"] == window.active_chat_id)
+                    self.assertTrue(active_chat["computer_tools"])
+                    active_chat_id = window.active_chat_id
+                    window.new_chat()
+                    self.assertFalse(window.computer_tools_var.get(), "computer access must start off in every new chat")
+                    window._activate_chat(active_chat_id)
+                    self.assertTrue(window.computer_tools_var.get(), "computer access must follow the selected chat")
+                finally:
+                    window.index.db.close(); window.destroy()
 
     def test_project_command_arguments_are_shown_before_tool_execution(self):
         class FakeMCPClient:

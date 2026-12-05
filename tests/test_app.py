@@ -307,6 +307,17 @@ class DocumentEditTests(unittest.TestCase):
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_embedded_mcp_uses_console_python_when_app_runs_pythonw(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "pythonw.exe").touch()
+            (runtime / "python.exe").touch()
+            script = runtime / "app.py"
+            script.touch()
+            command = app.embedded_mcp_server_command(runtime / "pythonw.exe", script)
+        self.assertEqual(command[0], str(runtime / "python.exe"))
+        self.assertEqual(command[1:], [str(script), "--mcp-server"])
+
     def _run_fake_runtime(self, returncode=0, stdout="Проверочный ответ\nExiting...", stderr="", model_name="test-model", include_image=False, error_sink=None, context_tokens=65_536):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
