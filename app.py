@@ -197,11 +197,22 @@ def resolve_model_path(models_dir: str | Path, model: str) -> Path:
     raise FileNotFoundError(f"Модель «{model}» не найдена в папке:\n{root}\nВыберите папку с файлами GGUF или хранилище моделей с каталогами manifests/blobs.")
 
 def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout=180):
-    image_paths = list(dict.fromkeys(
-        str(Path(path).resolve())
-        for message in messages
-        for path in (message.get("_image_paths") or [])
-    ))
+    image_paths = []
+    for message in messages:
+        for raw_path in (message.get("_image_paths") or []):
+            try:
+                path = Path(raw_path).expanduser().resolve(strict=True)
+            except (OSError, RuntimeError, TypeError) as error:
+                raise ValueError("Одно из прикреплённых изображений больше недоступно. Прикрепите его ещё раз.") from error
+            if not path.is_file():
+                raise ValueError("Путь прикреплённого изображения не является файлом.")
+            if path.suffix.casefold() not in IMAGE_EXTS:
+                raise ValueError("Для анализа поддерживаются изображения PNG, JPG, JPEG, WEBP и BMP.")
+            if path.stat().st_size > 20_000_000:
+                raise ValueError("Изображение больше 20 МБ. Уменьшите файл и прикрепите его заново.")
+            normalized = str(path)
+            if normalized not in image_paths:
+                image_paths.append(normalized)
     if len(image_paths) > 4:
         raise ValueError("За один запрос можно анализировать не больше четырёх изображений. Разделите их на несколько сообщений.")
     executable = runtime_multimodal_executable() if image_paths else runtime_chat_executable()
@@ -211,8 +222,6 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
         raise RuntimeError("Встроенный движок диалоговых шаблонов устанавливается автоматически. Подождите минуту и повторите запрос.")
     model_path = resolve_model_path(models_dir, model)
     mmproj_path = resolve_multimodal_projector(model_path) if image_paths else None
-    if any(not Path(path).is_file() for path in image_paths):
-        raise ValueError("Одно из прикреплённых изображений больше недоступно. Прикрепите его ещё раз.")
     if any("," in path for path in image_paths):
         raise ValueError("Для путей к изображениям с запятой llama.cpp не может однозначно разобрать список. Переименуйте файл или папку и прикрепите изображение заново.")
     model_identity = (model + " " + model_path.stem).casefold()

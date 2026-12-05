@@ -396,9 +396,31 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("--conversation", args)
 
     def test_attached_images_enforce_a_four_image_limit(self):
-        messages = [{"role": "user", "content": "compare these images", "_image_paths": [f"image-{i}.png" for i in range(5)]}]
-        with self.assertRaisesRegex(ValueError, "не больше четырёх изображений"):
-            app.local_chat("N:\\LLM-Models", "model", messages)
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index in range(5):
+                path = Path(directory) / f"image-{index}.png"
+                path.write_bytes(b"image")
+                paths.append(str(path))
+            messages = [{"role": "user", "content": "compare these images", "_image_paths": paths}]
+            with self.assertRaisesRegex(ValueError, "не больше четырёх изображений"):
+                app.local_chat("N:\\LLM-Models", "model", messages)
+
+    def test_attached_image_paths_are_validated_before_model_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            unsupported = root / "not-an-image.txt"
+            unsupported.write_text("text", encoding="utf-8")
+            message = [{"role": "user", "content": "inspect", "_image_paths": [str(unsupported)]}]
+            with self.assertRaisesRegex(ValueError, "поддерживаются изображения"):
+                app.local_chat("N:\\LLM-Models", "model", message)
+
+            oversized = root / "oversized.png"
+            with oversized.open("wb") as stream:
+                stream.truncate(20_000_001)
+            message[0]["_image_paths"] = [str(oversized)]
+            with self.assertRaisesRegex(ValueError, "больше 20 МБ"):
+                app.local_chat("N:\\LLM-Models", "model", message)
 
     def test_runtime_uses_per_model_context_metadata(self):
         metadata = {"architecture": "test", "context_length": 8192}
