@@ -359,6 +359,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(args[args.index("-ot") + 1], "per_layer_token_embd=CPU")
         self.assertEqual(args[args.index("--load-mode") + 1], "mmap")
         self.assertEqual(args[args.index("--lazy-mode") + 1], "on")
+        self.assertEqual(args[args.index("--reasoning") + 1], "off")
+        self.assertIn("--jinja", args)
         self.assertNotIn("--rope-scaling", args)
         self.assertIn("rope_scaling=native", "\n".join(logs))
 
@@ -377,6 +379,7 @@ class RuntimeTests(unittest.TestCase):
         args = commands[0]
         self.assertEqual(answer, "Проверочный ответ")
         self.assertIn("--jinja", args)
+        self.assertEqual(args[args.index("--reasoning") + 1], "off")
         self.assertNotIn("--rope-scaling", args)
         self.assertEqual(args[args.index("-c") + 1], "65536")
         self.assertIn("rope_scaling=native", "\n".join(logs))

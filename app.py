@@ -274,9 +274,13 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                 # compute layers on CUDA while lazily reading this large tensor
                 # from the model files through the CPU buffer.
                 command.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"])
-            if gemma4_model or qwen35_model:
-                # Gemma 4 and Qwen3.5 use Jinja templates. Their GGUF metadata
-                # provides native RoPE settings, so do not apply generic YaRN.
+            if qwen4_model or qwen35_model:
+                # These reasoning-tuned chat templates otherwise emit their
+                # private analysis as ordinary assistant text in this CLI path.
+                command.extend(["--reasoning", "off"])
+            if gemma4_model or qwen35_model or qwen4_model:
+                # These model families use their GGUF Jinja chat templates.
+                # Their metadata provides native RoPE settings; do not apply YaRN.
                 command.append("--jinja")
             if rope_config.startswith("yarn"):
                 rope_original_context = int(rope_config.rsplit("=", 1)[1])
