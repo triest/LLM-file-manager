@@ -23,6 +23,42 @@ class TextAndSearchTests(unittest.TestCase):
         terms = app.extract_file_search_query("Yfqlb nfv afqk contract-sample")
         self.assertIn("contract-sample", terms)
 
+    def test_presentation_request_is_routed_to_local_file_search(self):
+        terms = app.extract_file_search_query("Найди презентацию по мотопоходу")
+        self.assertIn("мотопоходу", terms)
+        self.assertIn("презентацию", terms)
+
+    def test_fixed_drive_discovery_excludes_network_and_removable_drives(self):
+        class FakeKernel32:
+            def GetLogicalDrives(self): return (1 << 2) | (1 << 3) | (1 << 4)
+            def GetDriveTypeW(self, root): return {"C:\\": 3, "D:\\": 4, "E:\\": 2}[root]
+        self.assertEqual(app.local_fixed_drive_roots(FakeKernel32()), ["C:\\"])
+
+    def test_index_search_and_relevant_results_are_limited_to_selected_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            selected = parent / "selected"
+            sibling = parent / "selected-archive"
+            selected.mkdir(); sibling.mkdir()
+            selected_file = selected / "materials.txt"
+            sibling_file = sibling / "old-materials.txt"
+            selected_file.write_text("Презентация о мотопоходе", encoding="utf-8")
+            sibling_file.write_text("Презентация о мотопоходе", encoding="utf-8")
+            data = parent / "appdata"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(selected), str(sibling)], lambda _message: None)
+                    relevant = index.find_relevant(["мотопоходу"], roots=[str(selected)])
+                    rows = index.search("мотопоход", roots=[str(selected)])
+                    count, _size = index.counts(roots=[str(selected)])
+                    self.assertEqual([row[0] for row in relevant], [str(selected_file.resolve())])
+                    self.assertEqual([row[0] for row in rows], [str(selected_file.resolve())])
+                    self.assertEqual(count, 1)
+                    self.assertFalse(app.Index.path_is_within_roots(sibling_file, [str(selected)]))
+                finally:
+                    index.db.close()
+
     def test_text_extractors_handle_html_and_bad_office_archives(self):
         with tempfile.TemporaryDirectory() as directory:
             html = Path(directory) / "page.html"
@@ -52,6 +88,25 @@ class TextAndSearchTests(unittest.TestCase):
                     self.assertIn("контракт.txt", rows[0][1])
                     self.assertEqual(index.counts()[0], 1)
                     self.assertTrue(progress[-1].startswith("Индексация завершена"))
+                finally:
+                    index.db.close()
+
+    def test_large_files_keep_searchable_name_without_reading_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "selected"
+            root.mkdir()
+            large = root / "presentation-mototour.txt"
+            with large.open("wb") as stream:
+                stream.truncate(100_000_001)
+            data = Path(directory) / "data"
+            data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(root)], lambda _message: None)
+                    rows = index.search("presentation-mototour", roots=[str(root)])
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0][5], "")
                 finally:
                     index.db.close()
 
@@ -683,14 +738,16 @@ class TkWorkflowTests(unittest.TestCase):
                     window.main_notebook.select(window.files_tab)
                     window.update()
                     searchable = Path(temp.name) / "контракт.txt"
-                    searchable.write_text("договор поставки", encoding="utf-8")
+                    searchable.write_text("договор поставки; презентация о мотопоходе", encoding="utf-8")
+                    window.config_data["folders"] = [str(Path(temp.name).resolve())]
                     window.index.refresh_path(searchable)
                     window.new_chat()
-                    window.files_chat_input.insert("1.0", "Yfqlb nfv afqk c rjynhfrnfvb")
+                    window.files_chat_input.insert("1.0", "Найди презентацию по мотопоходу")
                     call_count = len(fake_chat.calls)
                     window.send_chat()
                     self.assertEqual(len(fake_chat.calls), call_count)
                     self.assertIn("контракт.txt", window.chat_history[-1]["content"])
+                    self.assertEqual(window.chat_history[-1]["kind"], "result")
 
                     window.main_notebook.select(window.chat_tab)
                     window.update()
@@ -706,6 +763,13 @@ class TkWorkflowTests(unittest.TestCase):
                     messages = window._chat_messages()
                     self.assertIn("complete attachment", messages[-1]["content"])
                     self.assertNotIn("complete attachment", messages[0]["content"])
+
+                    window.config_data["folders"] = [str(Path(temp.name).resolve())]
+                    drive_root = str(Path(temp.name).resolve().anchor)
+                    with patch.object(app, "local_fixed_drive_roots", return_value=[drive_root]), patch.object(window, "scan") as scan:
+                        window.add_all_local_drives()
+                    self.assertEqual(window.config_data["folders"], [drive_root])
+                    scan.assert_called_once_with()
 
                     large = Path(temp.name) / "too-large.txt"
                     large.write_text("x" * (app.MAX_REQUEST_CHARS + 1), encoding="utf-8")

@@ -281,7 +281,7 @@ def _dispatch(name: str, args: dict):
         limit = max(1, min(int(args.get("limit", 20)), 30))
         index = Index(app_data() / "files.sqlite3")
         try:
-            rows = index.search(query, limit=500)
+            rows = index.search(query, limit=500, roots=[str(root) for root in roots])
         finally:
             index.db.close()
         found = []

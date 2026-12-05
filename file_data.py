@@ -316,17 +316,20 @@ class Index:
             base = Path(folder)
             if not base.is_dir(): continue
             for root, dirs, files in os.walk(base):
-                dirs[:] = [d for d in dirs if d not in {"$RECYCLE.BIN", "System Volume Information", ".git", "node_modules", "__pycache__"}]
+                skip_dirs = {"$recycle.bin", "system volume information", ".git", "node_modules", "__pycache__",
+                             "windows", "program files", "program files (x86)", "programdata"}
+                dirs[:] = [d for d in dirs if d.casefold() not in skip_dirs]
                 for filename in files:
                     path = Path(root) / filename
                     try:
                         st = path.stat()
-                        if st.st_size > 100_000_000: continue
                         p = str(path.resolve())
                         with self.lock:
                             row = self.db.execute("SELECT size,mtime FROM files WHERE path=?", (p,)).fetchone()
                         if row == (st.st_size, st.st_mtime): continue
-                        body = extract_text(path) if path.suffix.lower() in SUPPORTED else ""
+                        # Keep metadata for every filename; avoid reading very large
+                        # contents into the index or model context.
+                        body = extract_text(path) if st.st_size <= 100_000_000 and path.suffix.lower() in SUPPORTED else ""
                         with self.lock, self.db:
                             self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?,?,?,?,?)", (p, path.name, path.suffix.lower(), st.st_size, st.st_mtime, body))
                         found += 1
@@ -334,24 +337,50 @@ class Index:
                     except (OSError, PermissionError): continue
         progress(f"Индексация завершена. Обновлено файлов: {found}")
 
-    def search(self, query: str, limit=300):
+    @staticmethod
+    def _root_scope_sql(roots):
+        if roots is None: return "", []
+        clauses = []; params = []
+        for raw_root in roots:
+            try: root = search_fold(str(Path(raw_root).expanduser().resolve()).rstrip("\\/"))
+            except (OSError, RuntimeError, TypeError, ValueError): continue
+            prefix = root + os.sep
+            clauses.append("(CASEFOLD(path)=? OR substr(CASEFOLD(path),1,?)=?)")
+            params.extend((root, len(prefix), prefix))
+        return (" AND (" + " OR ".join(clauses) + ")", params) if clauses else (" AND 0", [])
+
+    @staticmethod
+    def path_is_within_roots(path: str | Path, roots: list[str] | None) -> bool:
+        if roots is None: return True
+        try: candidate = Path(path).expanduser().resolve()
+        except (OSError, RuntimeError, TypeError, ValueError): return False
+        for raw_root in roots:
+            try:
+                root = Path(raw_root).expanduser().resolve()
+                if candidate == root or root in candidate.parents: return True
+            except (OSError, RuntimeError, TypeError, ValueError): continue
+        return False
+
+    def search(self, query: str, limit=300, roots=None):
+        root_sql, root_args = self._root_scope_sql(roots)
         with self.lock:
             if not query.strip():
-                rows = self.db.execute("SELECT path,name,ext,size,mtime,body FROM files ORDER BY mtime DESC LIMIT ?", (limit,)).fetchall()
+                rows = self.db.execute("SELECT path,name,ext,size,mtime,body FROM files WHERE 1=1" + root_sql + " ORDER BY mtime DESC LIMIT ?", (*root_args, limit)).fetchall()
             else:
                 words = [w.strip() for w in query.split() if len(w.strip()) > 1][:8]
                 clauses = " AND ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(words))
                 args = [v for word in words for v in (f"%{search_fold(word)}%", f"%{search_fold(word)}%", f"%{search_fold(word)}%")]
-                rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE {clauses} ORDER BY mtime DESC LIMIT ?", (*args, limit)).fetchall() if words else []
+                rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE {clauses}" + root_sql + " ORDER BY mtime DESC LIMIT ?", (*args, *root_args, limit)).fetchall() if words else []
         return rows
 
-    def find_relevant(self, terms: list[str], limit=10):
+    def find_relevant(self, terms: list[str], limit=10, roots=None):
         if not terms: return []
         terms = list(dict.fromkeys(search_word_stem(term) for term in terms))[:12]
         clauses = " OR ".join(["(CASEFOLD(name) LIKE ? OR CASEFOLD(body) LIKE ? OR CASEFOLD(path) LIKE ?)"] * len(terms))
         args = [value for term in terms for value in (f"%{term}%", f"%{term}%", f"%{term}%")]
+        root_sql, root_args = self._root_scope_sql(roots)
         with self.lock:
-            rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE {clauses} LIMIT 2000", args).fetchall()
+            rows = self.db.execute(f"SELECT path,name,ext,size,mtime,body FROM files WHERE ({clauses})" + root_sql + " LIMIT 2000", (*args, *root_args)).fetchall()
         ranked = []
         for row in rows:
             path, name, ext, size, mtime, body = row
@@ -361,9 +390,10 @@ class Index:
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [item[2] for item in ranked[:limit]]
 
-    def counts(self):
+    def counts(self, roots=None):
+        root_sql, root_args = self._root_scope_sql(roots)
         with self.lock:
-            return self.db.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files").fetchone()
+            return self.db.execute("SELECT COUNT(*), COALESCE(SUM(size),0) FROM files WHERE 1=1" + root_sql, root_args).fetchone()
 
     def refresh_path(self, path: Path):
         st = path.stat(); p = str(path.resolve())
