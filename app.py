@@ -277,7 +277,9 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
             if qwen4_model or qwen35_model:
                 # These reasoning-tuned chat templates otherwise emit their
                 # private analysis as ordinary assistant text in this CLI path.
-                command.extend(["--reasoning", "off"])
+                # A zero budget also prevents a long prompt from spending the
+                # whole response allowance on an unclosed reasoning block.
+                command.extend(["--reasoning", "off", "--reasoning-budget", "0", "--reasoning-format", "deepseek"])
             if gemma4_model or qwen35_model or qwen4_model:
                 # These model families use their GGUF Jinja chat templates.
                 # Their metadata provides native RoPE settings; do not apply YaRN.
@@ -422,6 +424,14 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
             break
         reasoning.append((match.group(2) or match.group(3) or "").strip())
         text = (text[:match.start()] + text[match.end():]).strip()
+    # Some GGUF Jinja templates emit a plain-text reasoning header and only a
+    # closing </think> token. Treat that unmatched close as the end of the
+    # private block so the preceding analysis is not shown as the final reply.
+    orphan_close = re.search(r"</(?:think|thinking|analysis)\s*>", text, re.IGNORECASE)
+    has_open_tag = re.search(r"<(?:think|thinking|analysis)(?:\s|>)", text, re.IGNORECASE)
+    if orphan_close and not has_open_tag:
+        reasoning.append(text[:orphan_close.start()].strip())
+        text = text[orphan_close.end():].strip()
     text = re.sub(r"</?(?:think|thinking|analysis)\s*>|<\|/?think\|>", "", text, flags=re.IGNORECASE).strip()
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)

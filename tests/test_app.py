@@ -218,6 +218,9 @@ class ContextTests(unittest.TestCase):
         final, reasoning = app.split_model_reasoning("размышление [End thinking] готовый ответ")
         self.assertEqual(reasoning, "размышление")
         self.assertEqual(final, "готовый ответ")
+        final, reasoning = app.split_model_reasoning("Thinking Process: private analysis\n</think>\n\n4")
+        self.assertEqual(reasoning, "Thinking Process: private analysis")
+        self.assertEqual(final, "4")
 
 
 class DocumentEditTests(unittest.TestCase):
@@ -361,6 +364,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(args[args.index("--load-mode") + 1], "mmap")
         self.assertEqual(args[args.index("--lazy-mode") + 1], "on")
         self.assertEqual(args[args.index("--reasoning") + 1], "off")
+        self.assertEqual(args[args.index("--reasoning-budget") + 1], "0")
+        self.assertEqual(args[args.index("--reasoning-format") + 1], "deepseek")
         self.assertIn("--jinja", args)
         self.assertNotIn("--rope-scaling", args)
         self.assertIn("rope_scaling=native", "\n".join(logs))
@@ -381,6 +386,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(answer, "Проверочный ответ")
         self.assertIn("--jinja", args)
         self.assertEqual(args[args.index("--reasoning") + 1], "off")
+        self.assertEqual(args[args.index("--reasoning-budget") + 1], "0")
+        self.assertEqual(args[args.index("--reasoning-format") + 1], "deepseek")
         self.assertNotIn("--rope-scaling", args)
         self.assertEqual(args[args.index("-c") + 1], "65536")
         self.assertIn("rope_scaling=native", "\n".join(logs))
