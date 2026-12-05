@@ -13,6 +13,9 @@ import file_data
 
 
 class TextAndSearchTests(unittest.TestCase):
+    def test_default_model_directory_is_n_drive(self):
+        self.assertEqual(str(app.DEFAULT_MODELS_DIR), "N:\\LLM-Models")
+
     def test_keyboard_layout_search_keeps_subject_terms(self):
         self.assertEqual(app.extract_file_search_query("Yfqlb nfv afqk c rjynhfrnfvb"), ["контрактами"])
 

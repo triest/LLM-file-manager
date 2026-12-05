@@ -54,6 +54,7 @@ class Index(_FileIndex):
         super().__init__(app_data() / "files.sqlite3")
 
 APP_NAME = "Локальный файловый менеджер"
+DEFAULT_MODELS_DIR = Path("N:/LLM-Models")
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 MAX_REQUEST_CHARS = 90_000
 CUDA_CONTEXT_TOKENS = 65_536
@@ -604,8 +605,7 @@ class App(tk.Tk):
         self._configure_styles()
         self.title(APP_NAME); self.geometry("1180x760"); self.minsize(900, 600)
         self.config_data = read_config(); self.index = Index(); self.events = queue.Queue(); self.rows = []
-        default_models = Path("J:/OllamaModels") if Path("J:/OllamaModels").is_dir() else Path.home() / ".ollama" / "models"
-        self.model_dir_var = tk.StringVar(value=self.config_data.get("model_dir") or str(default_models))
+        self.model_dir_var = tk.StringVar(value=self.config_data.get("model_dir") or str(DEFAULT_MODELS_DIR))
         self.model = tk.StringVar(value=self.config_data.get("model", "qwen2.5:7b"))
         self.model_catalog = discover_model_files(self.model_dir_var.get())
         for item in self.config_data.get("model_files", []):
