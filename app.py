@@ -469,6 +469,21 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
         r"(?im)(?:^|\n|\s)(?:\*\*)?(?:final\s+answer|answer|ответ|итог)\s*[:：]\s*",
         text,
     ))
+    # Qwen4 sometimes ignores the disabled reasoning channel and writes a
+    # plain prose monologue, then explicitly announces that it is about to
+    # emit the exact requested string. This is a reliable boundary for that
+    # narrow pattern; do not infer a boundary from arbitrary conversational prose.
+    exact_reply_boundaries = list(re.finditer(
+        r"(?im)(?:^|\n)\s*(?:so\s+)?i(?:'|’)ll\s+(?:respond|reply|answer)\s+with\s+exactly\s+(?:that|this)\s+string\s*[.!:]?\s*",
+        text,
+    ))
+    if exact_reply_boundaries and not answer_headings:
+        exact_boundary = exact_reply_boundaries[-1]
+        exact_reply = text[exact_boundary.end():].strip()
+        if exact_reply:
+            prefix = text[:exact_boundary.start()].strip()
+            if prefix: reasoning.append(prefix)
+            text = exact_reply
     if answer_headings:
         # Use the last explicit boundary because reasoning prose can discuss
         # earlier draft answers before the model emits its final one.

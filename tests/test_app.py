@@ -255,6 +255,15 @@ class ContextTests(unittest.TestCase):
         self.assertIn("The user asks", reasoning)
         self.assertEqual(final, "READY")
 
+    def test_qwen4_plain_exact_reply_announcement_separates_monologue(self):
+        response = ("The user asks for an exact token. I should follow the request.\n\n"
+                    "I'll respond with exactly that string.QWEN4_CUDA_OK")
+        final, reasoning = app.split_model_reasoning(response)
+        self.assertEqual(final, "QWEN4_CUDA_OK")
+        self.assertIn("I should follow the request", reasoning)
+        self.assertEqual(app.split_model_reasoning("I'll respond with exactly that string."),
+                         ("I'll respond with exactly that string.", ""))
+
     def test_chat_message_kind_distinguishes_answers_from_app_messages(self):
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "READY"}), "answer")
         self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Ошибка локальной модели:\nCUDA"}), "error")
