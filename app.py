@@ -197,8 +197,10 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
     if not executable:
         raise RuntimeError("Встроенный движок диалоговых шаблонов устанавливается автоматически. Подождите минуту и повторите запрос.")
     model_path = resolve_model_path(models_dir, model)
-    qwen4_model = "qwen4" in (model + " " + model_path.stem).casefold()
-    gemma4_model = "gemma4" in (model + " " + model_path.stem).casefold()
+    model_identity = (model + " " + model_path.stem).casefold()
+    qwen4_model = "qwen4" in model_identity
+    qwen35_model = "qwen3.5" in model_identity or "qwen35" in model_identity
+    gemma4_model = "gemma4" in model_identity
     try:
         gguf_metadata = read_gguf_metadata(model_path)
     except (OSError, ValueError, StructError) as error:
@@ -243,9 +245,9 @@ def local_chat(models_dir: str | Path, model: str, messages: list[dict], timeout
                 # compute layers on CUDA while lazily reading this large tensor
                 # from the model files through the CPU buffer.
                 command.extend(["--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"])
-            if gemma4_model:
-                # Gemma 4 uses a Jinja chat template; its GGUF metadata provides
-                # the native RoPE settings, so do not apply the generic YaRN override.
+            if gemma4_model or qwen35_model:
+                # Gemma 4 and Qwen3.5 use Jinja templates. Their GGUF metadata
+                # provides native RoPE settings, so do not apply generic YaRN.
                 command.append("--jinja")
             if rope_config.startswith("yarn"):
                 rope_original_context = int(rope_config.rsplit("=", 1)[1])

@@ -307,6 +307,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn("--rope-scaling", args)
         self.assertIn("rope_scaling=native", "\n".join(logs))
 
+    def test_qwen35_uses_jinja_template_and_native_rope(self):
+        metadata = {"architecture": "qwen35", "context_length": 262_144}
+        with patch.object(app, "read_gguf_metadata", return_value=metadata):
+            answer, commands, logs = self._run_fake_runtime(model_name="Qwen3.5-9B-Q4_K_M")
+        args = commands[0]
+        self.assertEqual(answer, "Проверочный ответ")
+        self.assertIn("--jinja", args)
+        self.assertNotIn("--rope-scaling", args)
+        self.assertEqual(args[args.index("-c") + 1], "65536")
+        self.assertIn("rope_scaling=native", "\n".join(logs))
+
     def test_runtime_uses_per_model_context_metadata(self):
         metadata = {"architecture": "test", "context_length": 8192}
         with patch.object(app, "read_gguf_metadata", return_value=metadata):
