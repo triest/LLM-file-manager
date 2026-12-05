@@ -2720,7 +2720,7 @@ class App(tk.Tk):
         def work():
             clients = {}
             tool_activity = []
-            image_temp_dir = tempfile.TemporaryDirectory(prefix="local-file-manager-mcp-")
+            image_temp_dir = None
             mcp_image_paths = []
             try:
                 turn_messages = [dict(item) for item in messages]
@@ -2815,6 +2815,8 @@ class App(tk.Tk):
                                 try:
                                     image_data = base64.b64decode(encoded, validate=True)
                                     if len(image_data) > 12 * 1024 * 1024: raise ValueError("изображение больше 12 МиБ")
+                                    if image_temp_dir is None:
+                                        image_temp_dir = tempfile.TemporaryDirectory(prefix="local-file-manager-mcp-")
                                     image_path = Path(image_temp_dir.name) / f"mcp-screen-{len(mcp_image_paths) + 1}{extension}"
                                     image_path.write_bytes(image_data)
                                 except (ValueError, OSError) as image_error:
@@ -2850,7 +2852,8 @@ class App(tk.Tk):
                     client = entry["client"]
                     with self._mcp_clients_lock: self._active_mcp_clients.discard(client)
                     client.close()
-                image_temp_dir.cleanup()
+                if image_temp_dir is not None:
+                    image_temp_dir.cleanup()
         threading.Thread(target=work, daemon=True).start()
 
     def _notify_chat_unread(self, chat):
