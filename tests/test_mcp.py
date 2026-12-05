@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -78,6 +79,41 @@ class MCPFileScopeTests(unittest.TestCase):
         self.assertIn("SHA256:", text)
         self.assertIn("original", text)
 
+    def test_project_command_is_scoped_shell_free_and_reports_exit(self):
+        from subprocess import CompletedProcess
+        args = {"cwd": str(self.root), "argv": ["python.exe", "-m", "unittest"], "timeout_seconds": 45}
+        with patch.object(mcp_server.shutil, "which", return_value=sys.executable), \
+             patch.object(mcp_server.subprocess, "run", return_value=CompletedProcess(args["argv"], 0, "passed", "")) as run:
+            result = mcp_server._dispatch("run_project_command", args)
+        call = run.call_args.kwargs
+        self.assertEqual(call["cwd"], str(self.root.resolve()))
+        self.assertFalse(call["shell"])
+        self.assertEqual(call["timeout"], 45)
+        self.assertIn("Код выхода: 0", result["content"][0]["text"])
+        self.assertIn("passed", result["content"][0]["text"])
+
+    def test_project_command_rejects_outside_cwd_and_shell(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        with self.assertRaises(PermissionError):
+            mcp_server._dispatch("run_project_command", {"cwd": str(outside), "argv": ["python.exe"]})
+        with patch.object(mcp_server.shutil, "which", return_value=r"C:\Windows\System32\cmd.exe"):
+            with self.assertRaises(PermissionError):
+                mcp_server._dispatch("run_project_command", {"cwd": str(self.root), "argv": ["cmd.exe", "/c", "dir"]})
+
+    def test_project_command_reports_timeout_and_output_truncation(self):
+        from subprocess import CompletedProcess, TimeoutExpired
+        args = {"cwd": str(self.root), "argv": ["python.exe", "-m", "unittest"], "timeout_seconds": 5}
+        with patch.object(mcp_server.shutil, "which", return_value=sys.executable), \
+             patch.object(mcp_server.subprocess, "run", side_effect=TimeoutExpired(args["argv"], 5, output=b"partial", stderr=b"wait")):
+            timed_out = mcp_server._dispatch("run_project_command", args)["content"][0]["text"]
+        self.assertIn("Тайм-аут после 5 с", timed_out)
+        self.assertIn("partial", timed_out)
+        with patch.object(mcp_server.shutil, "which", return_value=sys.executable), \
+             patch.object(mcp_server.subprocess, "run", return_value=CompletedProcess(args["argv"], 0, "x" * (mcp_server.MAX_COMMAND_OUTPUT_CHARS + 1), "")):
+            capped = mcp_server._dispatch("run_project_command", args)["content"][0]["text"]
+        self.assertIn("вывод показан частично", capped)
+
     def test_edit_refusal_and_stale_hash_preserve_source(self):
         import hashlib
         digest = hashlib.sha256(self.file.read_bytes()).hexdigest()
@@ -130,7 +166,8 @@ class MCPChatWorkflowTests(unittest.TestCase):
                  patch.object(app, "local_chat", side_effect=fake_chat), \
                  patch.object(app, "MCPStdioClient", FakeMCPClient), \
                  patch.object(app.messagebox, "askyesno", return_value=True) as approval, \
-                 patch.object(app.messagebox, "showerror"):
+                 patch.object(app.messagebox, "showerror"), \
+                 patch.object(app, "log_event"):
                 window = app.App()
                 window.withdraw()
                 try:
@@ -154,6 +191,60 @@ class MCPChatWorkflowTests(unittest.TestCase):
                 finally:
                     window.index.db.close()
                     window.destroy()
+
+    def test_project_command_arguments_are_shown_before_tool_execution(self):
+        class FakeMCPClient:
+            called = []
+            def __init__(self, _command): pass
+            def list_tools(self):
+                return [{"name": "run_project_command", "description": "Run a project command", "inputSchema": {"type": "object", "properties": {}}}]
+            def call_tool(self, name, arguments):
+                self.called.append((name, arguments))
+                return {"content": [{"type": "text", "text": "Код выхода: 0\nSTDOUT:\npassed"}]}
+            def close(self): pass
+
+        class FakeChat:
+            def __init__(self, cwd): self.calls = []; self.cwd = cwd
+            def __call__(self, _directory, _model, messages, **_kwargs):
+                self.calls.append([dict(message) for message in messages])
+                if len(self.calls) == 1:
+                    call = {"cwd": self.cwd, "argv": ["python.exe", "-m", "unittest"], "timeout_seconds": 45}
+                    return json.dumps({"mcp_call": {"server": "local", "tool": "run_project_command", "arguments": call}})
+                return "Проверка завершилась успешно."
+
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            fake_chat = FakeChat(directory); FakeMCPClient.called = []
+            with patch.object(app, "app_data", return_value=data), \
+                 patch.object(file_data, "app_data", return_value=data), \
+                 patch.object(app, "discover_model_files", return_value={}), \
+                 patch.object(app.App, "_ensure_runtime", lambda _self: None), \
+                 patch.object(app, "local_chat", side_effect=fake_chat), \
+                 patch.object(app, "MCPStdioClient", FakeMCPClient), \
+                 patch.object(app.messagebox, "askyesno", return_value=True) as approval, \
+                 patch.object(app.messagebox, "showerror"), \
+                 patch.object(app, "log_event"):
+                window = app.App(); window.withdraw()
+                try:
+                    window.config_data["mcp_servers"] = [{"name": "local", "command": ["local-mcp.exe"], "enabled": True}]
+                    window.new_chat(); window.mcp_mode_var.set(True)
+                    window._run_chat([{"role": "system", "content": "system"}, {"role": "user", "content": "Run project tests"}], "chat")
+                    def finish_when_idle():
+                        if window.chat_busy: window.after(20, finish_when_idle)
+                        else: window.quit()
+                    window.after(20, finish_when_idle); window.mainloop()
+                    self.assertFalse(window.chat_busy)
+                    self.assertTrue(FakeMCPClient.called, f"chat={window.chat_history!r}; model_calls={len(fake_chat.calls)}")
+                    self.assertEqual(FakeMCPClient.called[0][0], "run_project_command")
+                    self.assertEqual(FakeMCPClient.called[0][1]["argv"], ["python.exe", "-m", "unittest"])
+                    approval.assert_called_once()
+                    prompt = approval.call_args.args[1]
+                    self.assertIn(json.dumps(directory), prompt)
+                    self.assertIn('"-m"', prompt)
+                    self.assertIn('"unittest"', prompt)
+                    self.assertIn('"timeout_seconds": 45', prompt)
+                finally:
+                    window.index.db.close(); window.destroy()
 
 
 if __name__ == "__main__":

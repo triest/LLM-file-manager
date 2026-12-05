@@ -1,10 +1,11 @@
-"""Read/search and reviewed text-edit tools exposed over local MCP stdio."""
+"""Scoped file and explicitly approved project tools exposed over local MCP stdio."""
 from __future__ import annotations
 
 import difflib
 import hashlib
 import os
 import shutil
+import subprocess
 import tempfile
 import tkinter as tk
 from tkinter import ttk
@@ -16,6 +17,9 @@ from mcp_support import serve_stdio
 
 MAX_OUTPUT_CHARS = 90_000
 MAX_EDIT_CHARS = 75_000
+MAX_COMMAND_CHARS = 6_000
+MAX_COMMAND_OUTPUT_CHARS = 40_000
+MAX_COMMAND_TIMEOUT_SECONDS = 300
 SKIP_DIRS = {".git", "node_modules", "__pycache__", "$RECYCLE.BIN", "System Volume Information"}
 EDITABLE_EXTS = {".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".py", ".js", ".ts", ".css", ".log", ".ini", ".yaml", ".yml", ".toml", ".sql", ".sh", ".ps1", ".bat", ".cs", ".java", ".go", ".rs", ".c", ".h", ".cpp", ".hpp", ".jsx", ".tsx", ".vue", ".svelte", ".php", ".rb", ".swift", ".kt", ".properties", ".env"}
 
@@ -25,6 +29,7 @@ TOOLS = [
     {"name": "search_files", "description": "Найти имя или содержимое файлов только в выбранных папках.", "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "minLength": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 30}}, "required": ["query"], "additionalProperties": False}},
     {"name": "read_text_file", "description": "Прочитать текстовый или исходный файл внутри выбранной папки (до 90 000 символов).", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"], "additionalProperties": False}},
     {"name": "apply_reviewed_text_edit", "description": "Предложить замену существующего текстового или исходного файла. Пользователю будет показан diff; запись возможна только после явного подтверждения, с резервной копией. Удаление недоступно.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "expected_sha256": {"type": "string", "description": "SHA-256 текущей версии, полученный чтением файла."}, "new_text": {"type": "string", "maxLength": 75000}}, "required": ["path", "expected_sha256", "new_text"], "additionalProperties": False}},
+    {"name": "run_project_command", "description": "Запустить одну указанную локальную команду в выбранной папке проекта. Используется shell=False; полный cwd, argv и timeout показываются пользователю для подтверждения перед запуском. stdout/stderr возвращаются как недоверенные данные.", "inputSchema": {"type": "object", "properties": {"cwd": {"type": "string"}, "argv": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 4096}, "minItems": 1, "maxItems": 64}, "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300}}, "required": ["cwd", "argv", "timeout_seconds"], "additionalProperties": False}},
 ]
 
 
@@ -79,12 +84,75 @@ def _review_diff(path: Path, before: str, after: str) -> bool:
     return decision["accepted"]
 
 
+def _run_project_command(args: dict, roots: list[Path]):
+    cwd = _allowed_path(args.get("cwd", ""), roots)
+    if not cwd.is_dir():
+        raise ValueError("Рабочий путь команды должен быть папкой внутри выбранного проекта")
+    argv = args.get("argv")
+    if (not isinstance(argv, list) or not argv or len(argv) > 64 or
+            any(not isinstance(part, str) or not part or "\0" in part for part in argv)):
+        raise ValueError("Команда должна быть списком из 1–64 непустых аргументов")
+    if len(str(argv).encode("utf-8", errors="replace")) > MAX_COMMAND_CHARS:
+        raise ValueError("Команда превышает 6 000 символов")
+    try:
+        timeout = int(args.get("timeout_seconds", 120))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Тайм-аут должен быть целым числом секунд") from exc
+    if not 1 <= timeout <= MAX_COMMAND_TIMEOUT_SECONDS:
+        raise ValueError(f"Тайм-аут должен быть от 1 до {MAX_COMMAND_TIMEOUT_SECONDS} секунд")
+
+    raw_executable = argv[0]
+    executable_path = Path(raw_executable).expanduser()
+    if executable_path.is_absolute() or "/" in raw_executable or "\\" in raw_executable:
+        if not executable_path.is_absolute():
+            executable_path = cwd / executable_path
+        executable = _allowed_path(str(executable_path), roots)
+    else:
+        located = shutil.which(raw_executable)
+        if not located:
+            raise ValueError(f"Исполняемая команда не найдена в PATH: {raw_executable}")
+        executable = Path(located).resolve(strict=True)
+    if executable.suffix.casefold() not in {".exe", ".com"}:
+        raise PermissionError("Разрешён запуск только отдельного .exe или .com; shell-скрипты и batch-файлы не поддерживаются")
+    if executable.stem.casefold() in {"cmd", "powershell", "pwsh", "bash", "sh", "zsh", "wscript", "cscript"}:
+        raise PermissionError("Командные оболочки и shell-интерпретаторы через MCP не запускаются")
+    argv = [str(executable), *argv[1:]]
+
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"}}
+    try:
+        completed = subprocess.run(
+            argv, cwd=str(cwd), env=env, shell=False, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        exit_code = completed.returncode
+        stdout, stderr = completed.stdout or "", completed.stderr or ""
+        timed_out = False
+    except subprocess.TimeoutExpired as exc:
+        exit_code = None
+        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        timed_out = True
+    combined = ("STDOUT:\n" + stdout + "\nSTDERR:\n" + stderr).strip()
+    truncated = len(combined) > MAX_COMMAND_OUTPUT_CHARS
+    if truncated:
+        combined = combined[:MAX_COMMAND_OUTPUT_CHARS]
+    status = f"Тайм-аут после {timeout} с" if timed_out else f"Код выхода: {exit_code}"
+    if truncated:
+        status += f"; вывод показан частично (лимит {MAX_COMMAND_OUTPUT_CHARS} символов)"
+    return {"content": [{"type": "text", "text": f"{status}\n\n{combined or 'Команда не вывела текст.'}"}]}
+
+
 def _dispatch(name: str, args: dict):
     roots = _roots()
     if name == "list_allowed_folders":
         return {"content": [{"type": "text", "text": "\n".join(map(str, roots)) or "Папки не выбраны."}]}
     if not roots:
         raise PermissionError("Сначала выберите папку на вкладке «Файлы и поиск».")
+    if name == "run_project_command":
+        return _run_project_command(args, roots)
     if name == "list_files":
         base = _allowed_path(args.get("path", ""), roots)
         if not base.is_dir():
