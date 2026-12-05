@@ -809,6 +809,15 @@ class TkWorkflowTests(unittest.TestCase):
                 try:
                     window.withdraw()
                     self.assertEqual(len(window.main_notebook.tabs()), 4)
+                    window.files_chat_display.configure(state="normal")
+                    window.files_chat_display.delete("1.0", "end")
+                    window.files_chat_display.insert("1.0", "Копируемый ответ")
+                    window.files_chat_display.tag_add("sel", "1.0", "1.end")
+                    window.files_chat_display.configure(state="disabled")
+                    window.copy_text_selection(window.files_chat_display)
+                    self.assertEqual(window.clipboard_get(), "Копируемый ответ")
+                    window.copy_text_all(window.files_chat_display)
+                    self.assertEqual(window.clipboard_get(), "Копируемый ответ")
                     scan_started = threading.Event()
                     priority_folder = Path(temp.name) / "Dropbox"
                     priority_folder.mkdir()
@@ -978,6 +987,8 @@ class TkWorkflowTests(unittest.TestCase):
                     self.assertEqual(window.chat_history[-1]["kind"], "result")
                     self.assertIn("контракт.txt", window.chat_history[-1]["content"])
                     self.assertEqual(window.tree.item("0", "text"), "контракт.txt")
+                    window.copy_selected_file_path()
+                    self.assertEqual(window.clipboard_get(), str(searchable.resolve()))
 
                     window.main_notebook.select(window.chat_tab)
                     window.update()
