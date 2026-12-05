@@ -580,6 +580,16 @@ def migrate_saved_chat_reasoning(history: list[dict]) -> tuple[bool, dict[str, s
         final, reasoning = split_model_reasoning(original, last_user_request)
         if not reasoning:
             continue
+        has_reasoning_marker = re.search(
+            r"(?i)\[\s*end\s+thinking\s*\]|</?(?:think|thinking|analysis)\b|<\|/?think\|>", original,
+        )
+        has_meta_narration = re.search(
+            r"(?i)(?:the user(?:'s)? (?:asks|message|wants)|the system prompt|i should (?:respond|reply|answer)|"
+            r"i need to|отвечу\s+на|пользователь\s+(?:просит|спрашивает|хочет)|мне нужно|стоит\s+уточнить)",
+            original,
+        )
+        if not (has_reasoning_marker or has_meta_narration):
+            continue
         message["content"] = final or "Модель не сформировала отдельный ответ. Попробуйте переформулировать запрос."
         message["reasoning"] = reasoning
         replacements[original] = message["content"]

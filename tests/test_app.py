@@ -329,6 +329,7 @@ class ContextTests(unittest.TestCase):
             {"role": "user", "content": "Сколько будет 2+2?"},
             {"role": "assistant", "content": legacy},
             {"role": "assistant", "content": "Нашёл файлы в проиндексированных папках: x.txt", "kind": "result"},
+            {"role": "assistant", "content": "Here is the report.\n\nAnswer: the key finding is 42."},
         ]
         changed, replacements = app.migrate_saved_chat_reasoning(history)
         self.assertTrue(changed)
@@ -336,6 +337,8 @@ class ContextTests(unittest.TestCase):
         self.assertIn("The user asks", history[1]["reasoning"])
         self.assertEqual(replacements[legacy], "4")
         self.assertEqual(history[2]["content"], "Нашёл файлы в проиндексированных папках: x.txt")
+        self.assertNotIn("reasoning", history[3])
+        self.assertEqual(history[3]["content"], "Here is the report.\n\nAnswer: the key finding is 42.")
         changed_again, _replacements = app.migrate_saved_chat_reasoning(history)
         self.assertFalse(changed_again)
 
