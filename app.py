@@ -142,6 +142,19 @@ def extract_json_object(response: str):
     result, _end = json.JSONDecoder().raw_decode(cleaned[start:])
     return result
 
+def extract_json_array(response: str):
+    """Extract a JSON array from a local model reply, including a short preface or code fence."""
+    cleaned = re.sub(r"<think>.*?</think>", "", response, flags=re.DOTALL).strip()
+    decoder = json.JSONDecoder()
+    for start, char in enumerate(cleaned):
+        if char != "[": continue
+        try:
+            value, _end = decoder.raw_decode(cleaned[start:])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, list): return value
+    raise ValueError("В ответе модели нет JSON-массива")
+
 def extract_file_search_query(prompt: str):
     """Recognize a natural-language request to find a local file and retain identifying terms."""
     lowered = prompt.casefold()
@@ -3041,8 +3054,7 @@ class App(tk.Tk):
                         {"role": "user", "content": f"Запрос пользователя: {user_request}\nКаталог кандидатов: {search_payload}"},
                     ]
                     answer = local_chat(self.model_dir_var.get(), model, turn_messages)
-                    parsed = extract_json_object(answer)
-                    if not isinstance(parsed, list): raise ValueError("Локальная модель вернула некорректный список результатов поиска")
+                    parsed = extract_json_array(answer)
                     selected = []
                     for item in parsed[:10]:
                         if not isinstance(item, dict) or not isinstance(item.get("id"), int): continue
@@ -3175,7 +3187,22 @@ class App(tk.Tk):
             for index, (path, name, ext, size, mtime, _body) in enumerate(self.rows):
                 self.tree.insert("", "end", iid=str(index), text=name,
                                  values=(ext or "файл", human_size(size), datetime.fromtimestamp(mtime).strftime("%d.%m.%Y %H:%M")))
-        self._chat_done(answer, "chat", None, None, request_chat_id=request_chat_id, user_request=user_request)
+        self.chat_busy = False
+        self.active_request_purpose = None; self.active_request_chat_id = None
+        self.last_assistant_answer = answer
+        self._sync_chat_controls()
+        self.status.set("Смысловой поиск завершён")
+        message = {"role": "assistant", "content": answer, "kind": "result"}
+        if request_chat_id and request_chat_id != self.active_chat_id:
+            chat = next((item for item in self.chats if item.get("id") == request_chat_id), None)
+            if chat is not None:
+                chat.setdefault("history", []).append(message)
+                chat["last_answer"] = answer; chat["unread"] = True; chat["updated"] = time.time()
+                self._write_chats(); self._notify_chat_unread(chat)
+                return
+        self.chat_history.append(message)
+        self._render_chat()
+        self._save_current_chat()
 
     def _chat_done(self, answer, purpose, edit_path, original, edit_kind="text", edit_encoding="utf-8", request_chat_id=None, user_request=None):
         self.chat_busy = False
