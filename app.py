@@ -466,6 +466,23 @@ def split_model_reasoning(answer: str) -> tuple[str, str]:
     reasoning = [part for part in reasoning if part]
     return text, "\n\n".join(reasoning)
 
+def chat_message_kind(message: dict) -> str:
+    """Classify persisted assistant transcript entries for accurate UI labels."""
+    kind = message.get("kind")
+    if isinstance(kind, str) and kind in {"answer", "result", "error", "status"}:
+        return kind
+    content = str(message.get("content", ""))
+    if content.startswith(("Ошибка локальной модели:", "Не удалось создать изображение локально:")):
+        return "error"
+    if content.startswith(("Подготовлены изменения файла для проверки.", "Готовый файл сохранён:")):
+        return "status"
+    if content.startswith("Изображение готово, но сохранить его не удалось:"):
+        return "error"
+    if content.startswith(("Нашёл файлы в проиндексированных папках", "По этому запросу совпадений в локальном индексе нет.",
+                           "Изображение сгенерировано локально")):
+        return "result"
+    return "answer"
+
 def goal_mode_instructions(goal: str = "") -> str:
     """Build persistent, task-agnostic instructions for goal-oriented chats."""
     instructions = (
@@ -2349,14 +2366,17 @@ class App(tk.Tk):
                 mode_hint = {"Режим цели": "Опишите любой желаемый результат — например, отладить программу. Чат будет вести статус и следующий шаг.", "Режим Cursor": "Выберите проект и файл. Запрос отправьте прямо в этой панели; правки появятся в diff и применятся только после подтверждения.", "Обычный чат": "Задавайте вопросы и прикрепляйте файлы."}.get(self.chat_mode_var.get(), "Задавайте вопросы.")
                 display.insert("end", f"Локальный чат\n\n{mode_hint}\n\nМодель не имеет доступа к файловой системе и не может удалять файлы.", "system")
             for item in self.chat_history:
-                label = "Вы" if item["role"] == "user" else "Локальная модель"
-                display.insert("end", label + "\n", item["role"])
-                if item["role"] == "assistant":
-                    if item.get("reasoning"):
+                role = item["role"]
+                kind = chat_message_kind(item) if role == "assistant" else "user"
+                speaker = "Вы" if role == "user" else ("Локальная модель" if kind == "answer" else "Приложение")
+                display.insert("end", speaker + "\n", role)
+                if role == "assistant":
+                    if kind == "answer" and item.get("reasoning"):
                         display.insert("end", "Размышления модели\n", "system")
                         display.insert("end", item["reasoning"] + "\n\n", "system")
-                    display.insert("end", "Ответ\n", "assistant")
-                display.insert("end", item["content"] + "\n\n", item["role"])
+                    heading = {"answer": "Ответ", "result": "Результат", "error": "Ошибка", "status": "Статус"}[kind]
+                    display.insert("end", heading + "\n", "assistant" if kind == "answer" else "system")
+                display.insert("end", item["content"] + "\n\n", role)
             display.configure(state="disabled"); display.see("end")
 
     def new_chat(self):
@@ -2562,7 +2582,7 @@ class App(tk.Tk):
                           "Добавьте нужный диск или папку и запустите сканирование, затем повторите запрос.")
             self.last_assistant_answer = answer
             self._sync_chat_controls()
-            self.chat_history.append({"role": "assistant", "content": answer}); self._render_chat(); self._save_current_chat()
+            self.chat_history.append({"role": "assistant", "content": answer, "kind": "result"}); self._render_chat(); self._save_current_chat()
             self.status.set("Поиск по локальному индексу завершён")
             return
         self._run_chat(self._chat_messages(), purpose="chat")
@@ -2599,16 +2619,16 @@ class App(tk.Tk):
     def _image_generation_error(self, error, request_chat_id):
         self.chat_busy = False; self.active_request_purpose = None; self.active_request_chat_id = None; self._sync_chat_controls()
         self.status.set("ComfyUI не создал изображение")
-        self._append_image_generation_answer("Не удалось создать изображение локально:\n" + error, request_chat_id)
+        self._append_image_generation_answer("Не удалось создать изображение локально:\n" + error, request_chat_id, kind="error")
 
-    def _append_image_generation_answer(self, answer, request_chat_id):
+    def _append_image_generation_answer(self, answer, request_chat_id, *, kind="result"):
         if request_chat_id and request_chat_id != self.active_chat_id:
             chat = next((item for item in self.chats if item.get("id") == request_chat_id), None)
             if chat:
-                chat.setdefault("history", []).append({"role": "assistant", "content": answer})
+                chat.setdefault("history", []).append({"role": "assistant", "content": answer, "kind": kind})
                 chat["last_answer"] = answer; chat["unread"] = True; chat["updated"] = time.time()
                 self._write_chats(); self._notify_chat_unread(chat); return
-        self.chat_history.append({"role": "assistant", "content": answer}); self.last_assistant_answer = answer
+        self.chat_history.append({"role": "assistant", "content": answer, "kind": kind}); self.last_assistant_answer = answer
         self._render_chat(); self._save_current_chat(); self.status.set("Изображение готово")
 
     def save_chat_answer(self):
@@ -2864,7 +2884,7 @@ class App(tk.Tk):
                     edited = edited.split("\n", 1)[1].rsplit("```", 1)[0].rstrip()
                 if not edited: self._chat_error("Модель вернула пустой документ."); return
                 if len(edited) > 75000: self._chat_error("Ответ модели длиннее безопасного лимита для правки (75 000 символов)."); return
-            self.chat_history.append({"role": "assistant", "content": "Подготовлены изменения файла для проверки. Исходник пока не менялся."}); self._render_chat()
+            self.chat_history.append({"role": "assistant", "content": "Подготовлены изменения файла для проверки. Исходник пока не менялся.", "kind": "status"}); self._render_chat()
             self._save_current_chat()
             self._show_edit_preview(edit_path, original, edited, edit_kind, edit_encoding)
         else:
@@ -2884,11 +2904,11 @@ class App(tk.Tk):
         if request_chat_id and request_chat_id != self.active_chat_id:
             chat = next((item for item in self.chats if item.get("id") == request_chat_id), None)
             if chat is not None:
-                chat.setdefault("history", []).append({"role": "assistant", "content": f"Ошибка локальной модели:\n{error}\n\nДиагностика записана в журнал приложения."})
+                chat.setdefault("history", []).append({"role": "assistant", "content": f"Ошибка локальной модели:\n{error}\n\nДиагностика записана в журнал приложения.", "kind": "error"})
                 chat["unread"] = True; chat["updated"] = time.time()
                 self._write_chats(); self._notify_chat_unread(chat)
                 return
-        self.chat_history.append({"role": "assistant", "content": f"Ошибка локальной модели:\n{error}\n\nДиагностика записана в журнал приложения."})
+        self.chat_history.append({"role": "assistant", "content": f"Ошибка локальной модели:\n{error}\n\nДиагностика записана в журнал приложения.", "kind": "error"})
         self._render_chat(); self._save_current_chat()
         messagebox.showerror("Локальная модель недоступна", f"{error}\n\nЖурнал диагностики: {app_data() / 'app.log'}")
 
@@ -2925,7 +2945,7 @@ class App(tk.Tk):
             elif edit_kind == "docx": write_docx_edits(path, target, edited)
             else: target.write_bytes(edited.encode(edit_encoding))
             self.index.refresh_path(target)
-            self.chat_history.append({"role": "assistant", "content": f"Готовый файл сохранён:\n{target}"})
+            self.chat_history.append({"role": "assistant", "content": f"Готовый файл сохранён:\n{target}", "kind": "status"})
             self._render_chat(); self._save_current_chat()
             messagebox.showinfo(APP_NAME, f"Готовый файл сохранён:\n{target}"); window.destroy(); self._refresh_results()
         except (OSError, UnicodeError, zipfile.BadZipFile, ET.ParseError) as e: messagebox.showerror(APP_NAME, str(e))

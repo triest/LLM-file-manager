@@ -233,6 +233,12 @@ class ContextTests(unittest.TestCase):
         self.assertIn("The user asks", reasoning)
         self.assertEqual(final, "READY")
 
+    def test_chat_message_kind_distinguishes_answers_from_app_messages(self):
+        self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "READY"}), "answer")
+        self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Ошибка локальной модели:\nCUDA"}), "error")
+        self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Готовый файл сохранён:\nx.txt"}), "status")
+        self.assertEqual(app.chat_message_kind({"role": "assistant", "content": "Нашёл файлы в проиндексированных папках"}), "result")
+
 
 class DocumentEditTests(unittest.TestCase):
     def test_excel_edit_is_validated_written_and_detects_stale_preview(self):
@@ -535,6 +541,16 @@ class TkWorkflowTests(unittest.TestCase):
                     self.assertIn("Размышления модели", rendered)
                     self.assertIn("Промежуточный разбор", rendered)
                     self.assertIn("Ответ", rendered)
+                    window.chat_history = [{"role": "assistant", "content": "Ошибка локальной модели:\nCUDA", "kind": "error"}]
+                    window._render_chat()
+                    rendered = window.chat_display.get("1.0", "end")
+                    self.assertIn("Ошибка", rendered)
+                    self.assertNotIn("Ответ", rendered)
+                    window.chat_history = [{"role": "assistant", "content": "Готовый файл сохранён:\nx.txt", "kind": "status"}]
+                    window._render_chat()
+                    rendered = window.chat_display.get("1.0", "end")
+                    self.assertIn("Статус", rendered)
+                    self.assertNotIn("Ответ", rendered)
                     window.chat_history = []
                     self.assertEqual(window.context_var.get(), "65 536")
                     window.context_var.set("16 384")
