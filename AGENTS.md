@@ -19,7 +19,7 @@
 ## Local model and context requirements
 
 - Every model request must explicitly select an available CUDA device and offload all layers to CUDA. Never silently fall back to CPU. Keep the llama.cpp CLI hidden; do not start a model server.
-- Keep the configured 65,536-token CUDA context (YaRN x2 from 32,768), Q4 K/V cache, and 90,000-character request limit unless a larger configuration is tested. Check GGUF context metadata and configure per-model RoPE/context settings as tracked in TODO. A runtime context rejection must give an actionable message.
+- Keep the configured 65,536-token CUDA context (YaRN x2 from 32,768), Q4 K/V cache, and 90,000-character request limit unless a larger configuration is tested. Use GGUF context metadata and per-model RoPE/context settings described under Outstanding work below. A runtime context rejection must give an actionable message.
 - Store and load GGUF models only from drive `N:`. Default to `N:\LLM-Models`, reject model folders and individual GGUF files resolved to any other drive, and do not auto-discover models in LM Studio or other external folders. Download model files only through Download Master.
 - Trim only older conversation history. Preserve the full current request and attachments; never send an attachment that was silently truncated. Explain when current content exceeds the safe request/context limit.
 - Show a visible busy state for generation. Drop old runtime errors and llama.cpp startup banners from subsequent prompts and user-facing answers.
