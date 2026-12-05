@@ -46,6 +46,15 @@ class TextAndSearchTests(unittest.TestCase):
         self.assertIn("мотопоходу", terms)
         self.assertIn("презентацию", terms)
 
+    def test_motopohozh_request_is_understood_as_local_file_search(self):
+        terms = app.extract_file_search_query("Найди презентацию по мотопохожу")
+        self.assertIn("мотопохожу", terms)
+
+    def test_find_request_does_not_need_known_file_type_or_filename(self):
+        terms = app.extract_file_search_query("Найди фотографии какого-то договора")
+        self.assertIn("фотографии", terms)
+        self.assertIn("договора", terms)
+
     def test_local_drive_discovery_includes_removable_and_excludes_network_drives(self):
         class FakeKernel32:
             def GetLogicalDrives(self): return (1 << 2) | (1 << 3) | (1 << 4)
@@ -84,6 +93,57 @@ class TextAndSearchTests(unittest.TestCase):
                     self.assertEqual([row[0] for row in rows], [str(selected_file.resolve())])
                     self.assertEqual(count, 1)
                     self.assertFalse(app.Index.path_is_within_roots(sibling_file, [str(selected)]))
+                finally:
+                    index.db.close()
+
+    def test_relevant_search_ranks_semantic_partial_and_typo_matches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "Dropbox"; root.mkdir()
+            exact = root / "Презентация мотопоход.pptx"; exact.write_text("общие слайды", encoding="utf-8")
+            about = root / "Путешествие.pptx"; about.write_text("Рассказ и фото из мотопохода", encoding="utf-8")
+            data = Path(directory) / "appdata"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(root)], lambda _message: None)
+                    rows = index.find_relevant(["презентацию", "мотопохожу"], roots=[str(root)])
+                    self.assertEqual(rows[0][0], str(exact.resolve()))
+                    # The typo itself need not make a lexical candidate; the semantic pool
+                    # also includes a bounded set of recent documents from the selected root.
+                    if str(about.resolve()) not in [row[0] for row in rows]:
+                        rows = index.semantic_candidates(["презентацию", "мотопохожу"], roots=[str(root)])
+                        self.assertIn(str(about.resolve()), [row[0] for row in rows])
+                finally:
+                    index.db.close()
+
+    def test_semantic_candidate_search_is_bounded_and_root_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory); selected = parent / "Dropbox"; sibling = parent / "Dropbox-old"
+            selected.mkdir(); sibling.mkdir()
+            (selected / "slides.pptx").write_text("путешествие", encoding="utf-8")
+            (sibling / "slides-old.pptx").write_text("путешествие", encoding="utf-8")
+            data = parent / "appdata"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(selected), str(sibling)], lambda _message: None)
+                    rows = index.semantic_candidates(["путешествие"], roots=[str(selected)])
+                    self.assertEqual([row[1] for row in rows], ["slides.pptx"])
+                finally:
+                    index.db.close()
+
+    def test_semantic_candidate_pool_includes_unmatched_files_for_topic_search(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory); selected = parent / "Dropbox"; selected.mkdir()
+            target = selected / "IMG_1032.jpg"; target.write_text("Изображение", encoding="utf-8")
+            unrelated = selected / "readme.txt"; unrelated.write_text("прочее", encoding="utf-8")
+            data = parent / "appdata"; data.mkdir()
+            with patch.object(app, "app_data", return_value=data):
+                index = app.Index()
+                try:
+                    index.scan([str(selected)], lambda _message: None)
+                    rows = index.semantic_candidates(["фотографии", "договора"], roots=[str(selected)])
+                    self.assertIn(str(target.resolve()), [row[0] for row in rows])
                 finally:
                     index.db.close()
 
@@ -898,14 +958,17 @@ class TkWorkflowTests(unittest.TestCase):
                     searchable = Path(temp.name) / "контракт.txt"
                     searchable.write_text("договор поставки; презентация о мотопоходе", encoding="utf-8")
                     window.config_data["folders"] = [str(Path(temp.name).resolve())]
+                    window.model_catalog = {"test-local-model": Path(temp.name) / "test-local-model.gguf"}
                     window.index.refresh_path(searchable)
                     window.new_chat()
                     window.files_chat_input.insert("1.0", "Найди презентацию по мотопоходу")
                     call_count = len(fake_chat.calls)
-                    window.send_chat()
+                    with patch.object(window, "_run_chat") as semantic_search:
+                        window.send_chat()
                     self.assertEqual(len(fake_chat.calls), call_count)
-                    self.assertIn("контракт.txt", window.chat_history[-1]["content"])
-                    self.assertEqual(window.chat_history[-1]["kind"], "result")
+                    semantic_search.assert_called_once_with(
+                        [{"role": "user", "content": "Найди презентацию по мотопоходу"}], purpose="file_search")
+                    self.assertEqual(window._semantic_search_candidates[0][1], "контракт.txt")
 
                     window.main_notebook.select(window.chat_tab)
                     window.update()
