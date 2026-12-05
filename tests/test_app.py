@@ -416,6 +416,10 @@ class ContextTests(unittest.TestCase):
         value = app.extract_json_object('Вызову инструмент по вашему запросу:\n```json\n{"mcp_call":{"server":"local","tool":"read_text_file","arguments":{"path":"README.md"}}}\n```')
         self.assertEqual(value, {"mcp_call": {"server": "local", "tool": "read_text_file", "arguments": {"path": "README.md"}}})
 
+    def test_extract_json_array_accepts_qwen_search_reply_with_preface(self):
+        value = app.extract_json_array('Результаты поиска:\n```json\n[{"id":1,"reason":"про мотопоход"}]\n```')
+        self.assertEqual(value, [{"id": 1, "reason": "про мотопоход"}])
+
     def test_reasoning_markers_are_separated_from_final_answer(self):
         final, reasoning = app.split_model_reasoning("размышление [End thinking] готовый ответ")
         self.assertEqual(reasoning, "размышление")
@@ -969,6 +973,11 @@ class TkWorkflowTests(unittest.TestCase):
                     semantic_search.assert_called_once_with(
                         [{"role": "user", "content": "Найди презентацию по мотопоходу"}], purpose="file_search")
                     self.assertEqual(window._semantic_search_candidates[0][1], "контракт.txt")
+                    result_row = window._semantic_search_candidates[0]
+                    window._file_search_done([(result_row, "совпадает по теме")], window.active_chat_id, "Найди презентацию по мотопоходу")
+                    self.assertEqual(window.chat_history[-1]["kind"], "result")
+                    self.assertIn("контракт.txt", window.chat_history[-1]["content"])
+                    self.assertEqual(window.tree.item("0", "text"), "контракт.txt")
 
                     window.main_notebook.select(window.chat_tab)
                     window.update()
